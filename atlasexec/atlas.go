@@ -100,6 +100,7 @@ const (
 	TriggerTypeGitlab       TriggerType = "GITLAB"
 	TriggerTypeBitbucket    TriggerType = "BITBUCKET"
 	TriggerTypeAzureDevOps  TriggerType = "AZURE_DEVOPS"
+	TriggerTypeTeamCity     TriggerType = "TEAMCITY"
 )
 
 // SCMType values.
