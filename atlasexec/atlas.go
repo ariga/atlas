@@ -383,6 +383,7 @@ func (c *Client) runCommandStream(ctx context.Context, args []string) (Stream[st
 
 func (c *Client) cmd(ctx context.Context, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, c.execPath, args...) //nolint:gosec
+	setCancel(cmd)
 	cmd.Dir = c.workingDir
 	var env Environ
 	if c.env == nil {
