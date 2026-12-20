@@ -1,6 +1,6 @@
 ---
 name: atlas-mysql
-description: "MySQL and MariaDB specifics for Atlas: dev database and URL scope (schema vs server), character sets and collations, users, roles and grants, enum and set columns, generated columns, foreign-key indexes, functional and prefix indexes, triggers and stored programs, table copies and MY lint checks, partial migration failures (no transactional DDL), GET_LOCK, managed services (RDS, Aurora, Cloud SQL, Azure), schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a MySQL or MariaDB database."
+description: "MySQL and MariaDB specifics for Atlas: dev database and URL scope (schema vs server), character sets and collations, users, roles and grants, enum and set columns, generated columns, foreign-key indexes, functional and prefix indexes, triggers and stored programs, table copies and MY lint checks, online schema changes with gh-ost and pt-osc executors, partial migration failures (no transactional DDL), GET_LOCK, managed services (RDS, Aurora, Cloud SQL, Azure, HeatWave), schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a MySQL or MariaDB database."
 ---
 
 # Atlas for MySQL
@@ -17,11 +17,11 @@ This skill is `SKILL.md` plus seven reference files under `references/`, each se
 
 | File | Read it for |
 |------|-------------|
-| `references/dev-database.md` | The dev URL and its scope, `atlas tool docker`, the `docker` block, character sets and collations, RDS, Cloud SQL, Azure, MariaDB, connection URLs |
+| `references/dev-database.md` | The dev URL and its scope, `atlas tool docker`, the `docker` block, character sets and collations, RDS, Cloud SQL, Azure, HeatWave, MariaDB, connection URLs |
 | `references/security.md` | Users and roles, hosts, GRANT and REVOKE, passwords, role activation |
 | `references/objects.md` | What needs a login, enums and sets, foreign-key indexes, checks, generated columns, functions and triggers, normalized definitions, MariaDB |
 | `references/hcl.md` | Writing the schema in HCL: the `NOT NULL` default, defaults and `ON UPDATE`, `AUTO_INCREMENT`, types, indexes, engines, partitions, views, routines, seed data |
-| `references/migrations.md` | `MY*` lint findings, table copies, partial failures and recovery, delimiters, locks, the revisions table, baselines |
+| `references/migrations.md` | `MY*` lint findings, table copies, online schema changes (pt-osc, gh-ost), partial failures and recovery, delimiters, locks, the revisions table, baselines |
 | `references/testing.md` | Testing every change: schema tests, migration tests with seeded rows, CI |
 | `references/custom-rules.md` | Writing a custom lint rule in the HCL rule language when no analyzer covers a check: predicates, operators, what each MySQL object exposes, examples |
 
@@ -92,7 +92,9 @@ Files section to `../atlas/references/<name>`.
 | `cannot use HCL with more than 1 schema when dev-url is limited to schema` | Use a server-scoped dev URL, `docker://mysql/8` (`references/dev-database.md`) |
 | A migration failed halfway, and `migrate status` shows `(last one partially)` | MySQL kept the statements before the failure: fix the rest and run `atlas migrate hash`, or undo them with `atlas migrate down` (`references/migrations.md`) |
 | A rename shows up as a drop and an add | Declare it with `renamed_from`, or the data is lost (`references/hcl.md`) |
-| Lint reports `MY1*` checks | The change copies or rebuilds the table, or blocks writes. To avoid the copy, force `ALGORITHM=INSTANT` in a hand-written file, or use an online schema change tool (`references/migrations.md`, Table Copies) |
+| Lint reports `MY1*` checks | The change copies or rebuilds the table, or blocks writes. To avoid the copy, force `ALGORITHM=INSTANT` in a hand-written file, or route it to a pt-osc or gh-ost executor (`references/migrations.md`, Online Schema Changes) |
+| `migrate apply` refuses a file with a statement marked `-- atlas:executor`, as the file runs in a transaction | Add the `-- atlas:txmode none` file directive, followed by a blank line, then `atlas migrate hash` (`references/migrations.md`) |
+| A statement marked `-- atlas:executor` blocked the table | The env did not list the executor in `migration { executors = [...] }`, so it ran as plain SQL: add it, and check with `--dry-run` (`references/migrations.md`) |
 | `Error 1553 (HY000): Cannot drop index ...: needed in a foreign key constraint` | Plan with a dev URL, or declare the foreign key's index (`references/objects.md`) |
 | Foreign keys never show up in inspection or plans | The table uses MyISAM, which ignores foreign keys: use InnoDB (`references/objects.md`) |
 | `Error 1418 (HY000): This function has none of DETERMINISTIC, NO SQL, or READS SQL DATA ...` | Set `deterministic` or `data_access`, or enable `log_bin_trust_function_creators` (`references/objects.md`) |
@@ -110,6 +112,8 @@ Files section to `../atlas/references/<name>`.
 | `Error 1524 (HY000): Plugin 'AWSAuthenticationPlugin' is not loaded`, from migrations that create RDS IAM users | Build the dev image with a mock of the plugin, and start local databases from it with `atlas tool docker --env <env>` (`references/dev-database.md`, RDS IAM users on the dev database) |
 | `invalid port ":..." after host` | Percent-encode the password, or build the URL with `urlescape` (`references/dev-database.md`) |
 | `server does not allow insecure connections, client must use SSL/TLS` | Add `?tls=true` to the URL (`references/dev-database.md`) |
+| Define the HeatWave secondary engine of a table, or keep a column out of it | `secondary_engine = RAPID` on the table, `secondary = false` on the column (`references/hcl.md`, Tables) |
+| A HeatWave table is defined, but its data is not loaded | Atlas does not load tables: run `ALTER TABLE ... SECONDARY_LOAD`, for example in a migration file of its own (`references/hcl.md`, Tables) |
 | Databases on one server never apply in parallel | They share the default lock name: set `lock_name` per target (`references/migrations.md`) |
 
 ## Documentation

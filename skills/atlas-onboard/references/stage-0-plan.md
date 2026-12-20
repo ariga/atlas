@@ -16,10 +16,10 @@ password or connection string. Report the findings as a short table before doing
 | Schema source | ORM models (GORM, Drizzle, SQLAlchemy, Django, Ent, Sequelize, TypeORM, Prisma), `*.sql` or `*.hcl` schema files | Stage 1 |
 | Current migration tool | Flyway `V1__*.sql` and `flyway.conf`, Liquibase changelogs, golang-migrate `*.up.sql`, goose `-- +goose Up`, dbmate `-- migrate:up`, ORM migration folders (Django, Alembic, Prisma Migrate) | The tool stage 4 retires, and its history table to exclude |
 | Objects outside the ORM | `RunSQL` or raw `CREATE VIEW`, `CREATE TRIGGER`, `CREATE FUNCTION`, `CREATE EXTENSION` in migrations | 0.2, stage 1 |
-| Atlas already present | `atlas.hcl`, `atlas.sum`, `.atlas-onboarding.json` | Resume with Detect the Stage |
+| Atlas already present | `atlas.hcl`, also under another name or casing (`Atlas.hcl`, `atlas.ch.hcl`), `atlas.sum`, `.atlas-onboarding.json` | Resume with Detect the Stage. Stage 1.1 renames a config to `atlas.hcl` |
 | CI system | `.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`, `bitbucket-pipelines.yml`, `azure-pipelines.yml`, `Jenkinsfile` | Stage 3 |
 | Deploy tooling | Argo CD `Application`, Flux `Kustomization`, `*.tf`, Helm migration hooks, a release or pre-deploy command, an entrypoint that runs migrations | Stage 4. If none is found, ask where the services deploy from |
-| The agent running this skill | Claude Code, Codex, Cursor, GitHub Copilot | Where to commit the skill at hand off |
+| The agent running this skill | Claude Code, Codex, Grok Build (Cursor), GitHub Copilot | Where to commit the skill at hand off |
 
 ## 0.2 Log In
 
@@ -35,13 +35,24 @@ Then check the login:
 atlas whoami
 ```
 
-If it fails, ask the user to run `atlas login` in their own terminal. It opens a browser; on the first
-login the user creates an account and an organization. Explain why it comes first, naming the objects
+If it fails, run `atlas login` in your own terminal. It opens a browser, or prints `Please visit:` with a
+link and waits until the user finishes the login in a browser: give the user that link while it waits.
+On the first login, the user creates an account and an organization. Do not ask the user to log in from
+a terminal of their own: your commands can run with another home directory or in a sandbox, where that
+login does not reach them. Explain why it comes first, naming the objects
 the scan found: logged out, inspect and diff cover schemas, tables, columns, indexes, and constraints
 only, and skip views, materialized views, functions, procedures, triggers, sequences, domains, and
 extensions without an error. Some drivers, such as SQL Server and ClickHouse, need a login for every
 command. The later stages need it too: lint, the Atlas Registry, CI, and deployment reporting.
 A user without an account can start a free trial with `atlas login`.
+
+If the user says they are logged in and a check still fails, say which case it is:
+
+- `atlas whoami` fails: the login did not reach your terminal. Run `atlas login` there.
+- `atlas whoami` succeeds, but `--env` commands abort with
+  `'atlas login' is required for organization <org> as specified in atlas.hcl`: the user is logged in
+  to another organization than the one `atlas.hcl` pins. `atlas whoami` names the organization. Ask
+  which one is right, then log in to the pinned one, or fix the pin.
 
 If the user declines, stop before 0.3 for any existing database. Offer the scan report only.
 

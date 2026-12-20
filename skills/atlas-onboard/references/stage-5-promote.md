@@ -39,10 +39,13 @@ env "prod" {
 
 To gate instead, keep `dir` unpinned and add the guide's `check "migrate_apply"` with a `deny` rule on
 `self.planned_migration.target_version > local.staging_version`
-(https://atlasgo.io/guides/environment-promotion#example-pre-execution-check-for-promotion).
+(https://atlasgo.io/guides/environment-promotion/versioned#example-pre-execution-check-for-promotion).
 
-Declarative units pin the desired state to staging's version
-(https://atlasgo.io/guides/environment-promotion-declarative):
+Declarative units pin the desired state to staging's version, and deny the deployment when it is
+empty: an empty `version=` resolves to the latest schema, like an unpinned URL
+(https://atlasgo.io/guides/environment-promotion/declarative#example-promotion-from-staging-to-prod).
+Keep the `targets[0]` reads inside the `prod` env. A top-level `locals` block is evaluated for every
+env, so a `targets[0]` there fails `--env staging` too until staging has a deployment to read.
 
 ```hcl
 env "prod" {
@@ -52,8 +55,21 @@ env "prod" {
   schema {
     src = "atlas://<repo>?version=${data.cloud_databases.staging.targets[0].current_version}"
   }
+  check "schema_apply" {
+    deny "no_staging_version" {
+      condition = data.cloud_databases.staging.targets[0].current_version == ""
+      message   = "Staging has no schema version to promote."
+    }
+  }
 }
 ```
+
+After a staging deploy by tag, `current_version` is set only when the same schema was also pushed as
+`latest` (`atlas schema push` without `--tag`, or `ariga/atlas-action/schema/push` by default). When
+staging deploys a tag that is pushed once, such as the commit SHA tag of
+`ariga/atlas-action/schema/push`, you can pin to the tag instead, with the same `deny` rule on
+`current_tag`: `src = "atlas://<repo>?tag=${data.cloud_databases.staging.targets[0].current_tag}"`.
+A tag that is pushed again moves, so pin by version then.
 
 To gate instead, keep `src = "atlas://<repo>"` and add the guide's `check "schema_apply"` with a
 `deny "version_mismatch"` rule. Checks also run on `--dry-run`, so the gate can be tested without
@@ -66,8 +82,10 @@ touching production.
 Production deploys with the same target as staging (stage 4), with production values:
 
 - CI: a separate job or workflow with `env: prod` that runs only after the staging deployment succeeded,
-  in a protected environment that requires approval. It never runs on the merge alone. On a private
-  GitHub repository, an environment's required reviewers need GitHub Enterprise.
+  in a protected environment that requires approval. It never runs on the merge alone. On GitHub, that
+  is the `prod` environment, with required reviewers, deployment branches and tags limited to the
+  default branch or release tags, and `PROD_DATABASE_URL` as its secret; check and create it as in
+  stage 4.4. On a private GitHub repository, an environment's required reviewers need GitHub Enterprise.
 - Atlas Operator: an `AtlasMigration` in the production overlay with `envName: prod` and the tag
   staging runs. With the Operator, promotion is the tag.
 - Platform release step: the production environment's release command, with `PROD_DATABASE_URL`.

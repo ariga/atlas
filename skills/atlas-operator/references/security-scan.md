@@ -2,11 +2,11 @@
 
 Since v0.8.0, an `AtlasSecurityScan` runs `atlas security scan` against a database on a schedule, and
 after an `AtlasSchema` or `AtlasMigration` listed in its `triggers` applies a new version
-(https://atlasgo.io/guides/security-scan/kubernetes). It grades the findings, known vulnerabilities in
-the database's extensions, against a policy, and writes them to an `AtlasSecurityReport` of the same
-name. Since v0.8.6, it also checks the server version: on PostgreSQL, MySQL, MariaDB, ClickHouse, and
-SQL Server (not Azure SQL Database), with extensions on PostgreSQL. It needs Atlas Pro with the Security
-Graph, and a bot token.
+(https://atlasgo.io/integrations/kubernetes/security-scan). It grades the findings, known
+vulnerabilities in the database's extensions, against a policy, and writes them to an
+`AtlasSecurityReport` of the same name. Since v0.8.6, it also checks the server version: on
+PostgreSQL, MySQL, MariaDB, ClickHouse, and SQL Server (not Azure SQL Database), with extensions on
+PostgreSQL. It needs Atlas Pro with the Security Graph, and a bot token.
 
 ## Creating a Scan
 

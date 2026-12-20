@@ -161,4 +161,4 @@ From an empty cluster to production, in order:
   https://atlasgo.io/integrations/kubernetes/ad-hoc-approval
 - Custom configuration: https://atlasgo.io/integrations/kubernetes/project-configuration
 - GitOps: https://atlasgo.io/guides/deploying/k8s-argo, https://atlasgo.io/guides/deploying/k8s-flux
-- Security scans: https://atlasgo.io/guides/security-scan/kubernetes
+- Security scans: https://atlasgo.io/integrations/kubernetes/security-scan

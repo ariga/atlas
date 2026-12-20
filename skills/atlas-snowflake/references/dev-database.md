@@ -43,6 +43,10 @@ driver unchanged:
   integrations. A schema-scoped URL never inspects them and never plans them, without an error.
 - What works at either scope: tables of every kind, views, functions, procedures, stages, file formats,
   sequences, tasks, pipes, alerts, tags, policies, secrets, and network rules.
+- At database scope, the session has no current schema. A hand-written migration file, such as one
+  from `atlas migrate new`, must qualify each name (`PUBLIC.COMMENTS`), or `migrate apply` fails with
+  `090106 (22000): Cannot perform CREATE TABLE. This session does not have a current schema.`
+  Files from `atlas migrate diff` are already qualified.
 - At database scope, the desired state covers every schema in the database, so an undeclared schema,
   `PUBLIC` included, is planned for `DROP SCHEMA`. Declare `schema "PUBLIC" {}`, or name the managed
   schemas on the env: `schemas = ["PUBLIC", "BRONZE"]`.
@@ -86,13 +90,20 @@ What Atlas requires of it:
   run can leave objects behind: drop them before the next run.
 - Dedicated. Atlas creates and drops objects in it and restores it on exit. The role in the dev URL needs
   to create and drop every kind of object the schema declares. Environments can share one dev database
-  only if they never run at the same time.
+  only if they never run at the same time. In CI, give pull request jobs and default-branch jobs a dev
+  database each, and serialize the jobs on each one across every branch: a per-branch control, such as
+  `disableConcurrentBuilds()` in a Jenkins Multibranch Pipeline, does not. On GitHub Actions, set
+  `cancel-in-progress: false` on every group, and `queue: max` on the pull request lint group so
+  pending lint jobs wait instead of being cancelled. Keep the default queue on push and deploy
+  groups: a newer merge replaces an older pending one, and a queue does not guarantee order
+  (https://atlasgo.io/guides/snowflake/ci-cd#running-one-job-at-a-time).
 - Never a real environment's database. If it is empty, Atlas uses it as a sandbox; otherwise it fails
   with `connected database is not clean`.
 - Planning is slow on Snowflake: every plan and lint run round-trips through the dev database. A lint
   of a few statements can take about a minute (https://atlasgo.io/guides/dbt/snowflake), and a
   database-scoped plan of about 30 objects, with roles, grants, and tags on, takes about 10 minutes.
-  Budget for it in CI, and set command timeouts above it.
+  Budget for it in CI, and set command timeouts above it, or plan in the verification engine instead
+  (The Verification Engine, below).
 
 A `dev "snowflake"` block connects to the same database and adds a `baseline`, for objects the schema
 references but does not manage, such as a table in another team's schema. The `dev` block needs
@@ -109,6 +120,90 @@ env "prod" {
   dev = dev.snowflake.dev.url
 }
 ```
+
+## The Verification Engine
+
+The Atlas Verification Engine takes the place of the dev database in memory, inside the Atlas process,
+with no database, warehouse, or credentials
+(https://atlasgo.io/guides/snowflake/in-memory-verification-engine). It needs the extended build and
+`atlas login`, like the Snowflake driver. Plans, lint, and schema and migration tests run in it:
+
+```shell
+# When working on a single schema.
+--dev-url "snowflake+memory:///DEV/PUBLIC"
+
+# When working on multiple schemas.
+--dev-url "snowflake+memory:///DEV"
+```
+
+```hcl
+env "local" {
+  src = "file://schema.hcl"
+  dev = "snowflake+memory:///DEV/PUBLIC"
+  migration {
+    dir = "file://migrations"
+  }
+}
+```
+
+- The path names the database, and optionally the schema, as in a `snowflake://` URL. The dev URL takes
+  the target's scope. Unquoted names fold to uppercase.
+- Each command starts it empty, and nothing is left to clean up. To keep state between commands, add
+  `dir=<path>` to a `snowflake+memory` target URL, such as
+  `--url "snowflake+memory:///APP/PUBLIC?dir=.atlas/memory"`, and add the directory to `.gitignore`.
+- `schema apply`, even with `--dry-run`, and `schema plan` still connect to the database in `--url`,
+  unless it is a `snowflake+memory` URL too.
+- A statement it does not support fails with `atlas in-memory: unsupported statement: <statement>`, and
+  changes nothing.
+- It does not replicate Snowflake, so a migration that passes in memory can still fail on Snowflake.
+  Verify every migration on Snowflake before production: set a live dev database as the dev URL of the
+  default branch's job that pushes the migration directory, make the deploy jobs wait for it, and apply
+  to a staging database before production. Pull request jobs keep the verification engine and need
+  no database credentials
+  (https://atlasgo.io/guides/snowflake/in-memory-verification-engine#best-practices).
+
+### In front of a live dev database
+
+Add `memory=true` to the `snowflake://` URL of a live dev database. Statements on the objects of the
+managed schemas stay in memory. Statements on objects only Snowflake holds, such as roles, users,
+warehouses, integrations, external volumes, network rules, secrets, alerts, and contacts, run on
+Snowflake, and so do tags and policies. The live dev database keeps the requirements above: empty,
+dedicated, and of the target's scope. On a target URL, `memory=true` has no effect.
+
+In this mode, statements that Snowflake must compile or check fail unless a fallback selects them:
+functions, procedures, tasks, dynamic, hybrid, interactive, and Iceberg tables, a stage that names a
+storage integration, and statements the verification engine does not support. Both fallback parameters
+require `memory=true`:
+
+| Parameter | Runs on the live dev database |
+|-----------|-------------------------------|
+| `fallback_unsupported_statements=true` | Every statement the verification engine does not run |
+| `fallback_match=<pattern>` | The ones that write only objects the pattern selects. Repeat it for more patterns. `ANALYTICS` selects the schema and its objects, `ANALYTICS.DAILY_*` the objects whose names start with `DAILY_`, and `ANALYTICS[type=schema]` the schema alone. `schema` is the only type a pattern selects |
+
+In `atlas.hcl`, a `memory` block in a `dev` block adds `memory=true` and the fallback parameters to its
+URL, which must be a live `snowflake://` URL:
+
+```hcl
+dev "snowflake" "dev" {
+  url = getenv("SNOWFLAKE_DEV_URL")
+  memory {
+    fallback {
+      unsupported_statements = true
+    }
+  }
+}
+
+env "dev" {
+  src = "file://schema.hcl"
+  dev = dev.snowflake.dev.url
+  migration {
+    dir = "file://migrations"
+  }
+}
+```
+
+`match = ["LANDING"]` in the `fallback` block selects by pattern instead. A `baseline` in the same `dev`
+block runs in the verification engine at the start of each command.
 
 ## Account-Level Objects During Planning
 
@@ -145,7 +240,24 @@ snowflake://<username>:<password>@<account_identifier>/<database>?warehouse=<war
 
 # Key pair. <private_key> is the URL-safe base64 of the PKCS#8 DER key.
 snowflake://<username>@<account_identifier>/<database>?warehouse=<warehouse>&authenticator=SNOWFLAKE_JWT&privateKey=<private_key>
+
+# Workload identity federation with an OIDC provider, such as GitHub Actions. <id_token> is an
+# unexpired ID token with the audience snowflakecomputing.com.
+snowflake://<username>@<account_identifier>/<database>?warehouse=<warehouse>&authenticator=WORKLOAD_IDENTITY&workloadIdentityProvider=OIDC&token=<id_token>
 ```
+
+- Workload identity federation is Snowflake's recommended sign-in for service users, and needs no
+  stored credential. Create the user with
+  `WORKLOAD_IDENTITY = (TYPE = OIDC ISSUER = '...' SUBJECT = '...')` and `TYPE = SERVICE`. GitHub
+  Actions issues a different subject for pull requests, branch pushes, and environments, so each CI
+  job gets its own user. The job needs `permissions: id-token: write`, and requests the token right
+  before the Atlas step, which reads the URL from the job's environment. Setting the URL in the Atlas
+  step's own `env` drops the token and fails with `no OIDC token was specified`
+  (https://atlasgo.io/guides/snowflake/ci-cd#setting-up-github-actions).
+- The `SUBJECT` must match the token's subject exactly. Some GitHub organizations and repositories send
+  owner and repository IDs (`repo:<owner>@<owner_id>/<repo>@<repo_id>:pull_request`) or a custom
+  format. On error `394729`, copy the subject from the error message into
+  `ALTER USER ... SET WORKLOAD_IDENTITY` (https://atlasgo.io/guides/snowflake/ci-cd#authentication).
 
 - Percent-encode special characters in a password or token, or build the URL with `urlescape`, as in the
   `locals` block above.
@@ -167,3 +279,9 @@ snowflake://<username>@<account_identifier>/<database>?warehouse=<warehouse>&aut
 | `drop schema "..." is not allowed when migration plan is scoped to one schema` | A schema-scoped plan that adds or drops schemas | Use database scope for both URLs |
 | `Object '...' already exists` while reading the migration directory | An account-level `CREATE` replayed on the dev account | Move it to a declarative env |
 | `invalid port ":..." after host` | A special character in the password breaks the URL | Percent-encode it, or use `urlescape` |
+| `atlas in-memory: unsupported statement: <statement>` | The verification engine does not support the statement | Run in front of a live dev database with a fallback, or use a live dev database |
+| `unsupported statement, which the fallback of the dev database does not run on the live database` | With `memory=true`, no fallback parameter selects the statement | Add `fallback_unsupported_statements=true`, or `fallback_match` for its objects |
+| `the fallback parameters require memory=true` | A fallback parameter on a `snowflake+memory` URL, or on a URL without `memory=true` | Add `memory=true` to the URL of a live dev database |
+| `fallback_match: pattern "<pattern>" selects type "<type>", which the in-memory dev database does not tell apart` | A pattern selects a type other than `schema` | Select the objects by name, such as `ANALYTICS.DAILY_*` |
+| `memory block: url names an in-memory dev-database already, which runs in front of no live database` | The `url` of a `dev` block with a `memory` block is a `snowflake+memory` URL | Remove the `memory` block, or set `url` to a live dev database |
+| `sql/sqlclient: unknown driver "snowflake+memory"` | The standard build | Install the extended build, or set `flavor: snowflake` on `ariga/setup-atlas` |

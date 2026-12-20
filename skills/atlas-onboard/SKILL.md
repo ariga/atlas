@@ -67,8 +67,8 @@ already recorded. After the pilot, Hand Off.
 2. Log in before reading a database. Logged out, `atlas schema inspect` and `atlas schema diff` skip
    views, functions, procedures, triggers, and other objects and still exit 0. A schema exported that
    way loses them. The skip notice prints once per machine, so its absence proves nothing. Run
-   `atlas whoami` first. If it fails, ask the user to run `atlas login`; a user without an account can
-   start a free trial with it.
+   `atlas whoami` first. If it fails, run `atlas login` in your own terminal and give the user the link
+   it prints (stage 0.2); a user without an account can start a free trial with it.
 3. Ask only at the decision points each stage lists. Everywhere else, take the stated default and say
    which one you took.
 4. Before the first file write for a pull request, create a branch `atlas-onboard/<unit>-<stage>` from
@@ -121,7 +121,7 @@ Run every Atlas command from the unit's directory.
 
 ## Detect the Stage
 
-1. `atlas whoami`. If it fails, ask the user to run `atlas login` (Rule 2), then continue.
+1. `atlas whoami`. If it fails, run `atlas login` (Rule 2), then continue.
 2. `git fetch origin`. Read the files below from the default branch
    (`git show origin/<default>:<path>`), not from the working tree.
 3. Look for work an earlier session left open: `git branch -r --list 'origin/atlas-onboard/*'` and open
@@ -134,7 +134,7 @@ Run every Atlas command from the unit's directory.
 
 | Stage | Finished when |
 |-------|---------------|
-| 5 | The `prod` env promotes from staging (`to_version`, a `version` in `src`, or a `deny` check), and `atlas cloud migration list --repo <repo> --env-name prod --status PASSED` lists a deployment |
+| 5 | The `prod` env promotes from staging (`to_version`, a `version` or `tag` in `src`, or a `deny` check), and `atlas cloud migration list --repo <repo> --env-name prod --status PASSED` lists a deployment |
 | 4 | `atlas cloud migration list --repo <repo> --env-name staging` shows `PASSED` or `NO_ACTION` for the version `atlas migrate ls --dir atlas://<repo> --latest --short` prints |
 | 3 | A workflow on the default branch runs Atlas lint (versioned) or plan (declarative) for the unit, and its last push run on the default branch passed |
 | 2 | The project PR is merged: `atlas.hcl` and the source are on the default branch, and versioned units also have `migrations/atlas.sum` there |
@@ -150,7 +150,7 @@ Stage 0  [ ] scan  [ ] atlas login  [ ] inventory  [ ] units + pilot (user)  [ ]
 Stage 1  [ ] atlas.hcl  [ ] desired state (export or ORM)  [ ] dry run: no changes
 Stage 2  [ ] baseline (versioned)  [ ] new local database from the directory (versioned)  [ ] change loop shown  [ ] lint shown (versioned)  [ ] project PR
 Stage 3  [ ] bot token + secret (user)  [ ] first push (ask)  [ ] CI PR  [ ] green run  [ ] CI pushed the merge
-Stage 4  [ ] cutover plan  [ ] deploy config PR  [ ] staging dry run  [ ] staging deployment recorded
+Stage 4  [ ] cutover plan  [ ] environment + secret (user)  [ ] deploy config PR  [ ] staging dry run  [ ] staging deployment recorded
 Stage 5  [ ] prod env with promotion (when asked)  [ ] prod deploy behind approval  [ ] first prod deploy (user)
 Hand off [ ] AGENTS.md  [ ] skill in repo  [ ] next steps  [ ] summary + next unit
 ```
@@ -233,9 +233,11 @@ When the pilot finishes stage 5, or the last stage the user wants:
      }
      ```
 
-   - Codex, Cursor, GitHub Copilot: run `npx skills add ariga/atlas -a <agent> -y` from the repository
-     root, with `codex`, `cursor`, or `github-copilot`, and commit `.agents/skills/` and
-     `skills-lock.json`. If the install already put them there, commit them unchanged.
+   - Codex, GitHub Copilot: run `npx skills add ariga/atlas -a <agent> -y` from the repository root,
+     with `codex` or `github-copilot`, and commit `.agents/skills/` and `skills-lock.json`.
+   - Grok Build (Cursor): run `npx skills add ariga/atlas -a grok -y` from the repository root, and
+     commit `.grok/skills/` and `skills-lock.json`.
+   - If the install already put the skills there, commit them unchanged.
 3. Next steps: offer the practices from the guides that fit what the scan found, one at a time. The
    full list is https://atlasgo.io/guides/evaluation/advanced-topics.
 
@@ -246,6 +248,7 @@ When the pilot finishes stage 5, or the last stage the user wants:
    | Detect drift at deploy time and between deployments | https://atlasgo.io/guides/drift-detection |
    | Test functions, views, triggers, and data migrations | https://atlasgo.io/testing/schema |
    | Lock-safe `NOT NULL` changes on PostgreSQL | https://atlasgo.io/guides/lock-safe-not-null |
+   | Lock-safe materialized view changes on PostgreSQL | https://atlasgo.io/guides/lock-safe-materialized-views |
    | Teams change only the objects they own | https://atlasgo.io/guides/schema-ownership |
    | Roles, permissions, and row-level security as code | https://atlasgo.io/guides/security-as-code |
    | Staged rollouts for database-per-tenant | https://atlasgo.io/guides/database-per-tenant/rollout |
@@ -262,7 +265,7 @@ When the pilot finishes stage 5, or the last stage the user wants:
 | 2 | [Set up your migration workflow](https://atlasgo.io/guides/evaluation/setup-migrations), [Schema change workflow](https://atlasgo.io/guides/evaluation/developer-workflow), [Migration linting](https://atlasgo.io/versioned/lint) |
 | 3 | [Database CI/CD](https://atlasgo.io/guides/evaluation/ci-cd), [Versioned CI/CD](https://atlasgo.io/versioned/setup-cicd), [Declarative CI/CD](https://atlasgo.io/declarative/setup-cicd) |
 | 4 | [Deployments in Atlas Cloud](https://atlasgo.io/cloud/deployment), [Deployment guides](https://atlasgo.io/guides/deploying/intro), [Existing databases](https://atlasgo.io/versioned/apply#existing-databases) |
-| 5 | [Environment promotion](https://atlasgo.io/guides/environment-promotion), [Declarative environment promotion](https://atlasgo.io/guides/environment-promotion-declarative) |
+| 5 | [Environment promotion](https://atlasgo.io/guides/environment-promotion), [Declarative environment promotion](https://atlasgo.io/guides/environment-promotion/declarative) |
 
 ## Gotchas
 
@@ -283,6 +286,9 @@ When the pilot finishes stage 5, or the last stage the user wants:
   `main.sql`, with no blank line before it; otherwise it is ignored and `migrate diff` reports no changes.
 - `Error: missing scheme` on an env that reads `getenv()` means the variable is not set in the agent's
   shell, not that a stage failed.
+- `config file "atlas.hcl" was not found` means the unit's config is missing or named differently.
+  `Atlas.hcl` loads on macOS and Windows, which ignore case by default, and fails on Linux CI runners.
+  Rename the file to `atlas.hcl` (stage 1.1).
 - Without the baseline version, the first `migrate apply` on an existing database aborts with
   `connected database is not clean`. Set `baseline`; never get past it with `--allow-dirty`. On a new
   database, follow the database skill: `atlas-lakebase` runs that first apply once with `--allow-dirty`.

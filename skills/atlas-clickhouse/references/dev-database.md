@@ -15,9 +15,9 @@ The URL's path names a database, and decides what Atlas covers (https://atlasgo.
 | `clickhouse://user:pass@localhost:9000/app` | Database | The tables, views, materialized views, and dictionaries of `app`, and their grants | Unqualified (`users`) |
 | `clickhouse://user:pass@localhost:9000` | Server | Every database except `system`, `information_schema`, `INFORMATION_SCHEMA`, and `_local`, plus server-level objects | Qualified (`app.users`) |
 
-- Users, roles, row policies, settings profiles, named collections, UDFs, and WASM modules are
-  server-level objects. A database-scoped URL never inspects them, so a schema that declares them uses
-  server scope for the URL and the dev URL.
+- Users, roles, row policies, settings profiles, named collections, UDFs, WASM modules, resources, and
+  workloads are server-level objects. A database-scoped URL never inspects them, so a schema that
+  declares them uses server scope for the URL and the dev URL.
 - At server scope, the desired state covers every database: one it does not declare, `default`
   included, is planned for `DROP DATABASE` (lint reports it as `DS101`). Declare `schema "default" {}`,
   limit the run with `--schema`, or set `drop_schema = true` in the env's `diff { skip { ... } }`
@@ -99,6 +99,7 @@ Read the target's version with `SELECT version()`, and pin the tag: `docker://cl
 | Named collections | 23.10 |
 | Dictionary dependencies on tables read from the server | 24.1 |
 | Projections inspected | 24.10 |
+| Workload scheduling resources and workloads | 24.11 |
 | `overridable` on named collection items | 25.5 |
 | `TimeSeries` columns kept in the engine's inner tables | 26.0 |
 | WASM modules and WASM UDFs | 26.3 |
@@ -188,8 +189,9 @@ env "prod" {
   `Atomic`): a Docker dev database rejects `SharedMergeTree` and `Shared`. A schema inspected from Cloud
   carries the `Shared` names; convert them before using it with a Docker dev database.
 - On Cloud, `CREATE DATABASE` is written without `ENGINE` and `SETTINGS`.
-- When the target is Cloud, Atlas skips every dev database check: the major version, the cluster, and
-  `has_user_defined_zookeeper_path`. Pin the dev image to the Cloud service's version yourself.
+- When the target is Cloud, Atlas skips every dev database check: the major version, the cluster,
+  `has_user_defined_zookeeper_path`, and `has_workload_zookeeper_path`. Pin the dev image to the Cloud
+  service's version yourself.
 - The dev database can be a separate Cloud service, which matches the target fully, or a Docker
   container on OSS engines (https://atlasgo.io/guides/clickhouse/clickhouse-cloud-atlas).
 - Inspection skips Cloud's own users and roles: users whose name contains `default`, `internal`,
@@ -209,7 +211,7 @@ clickhouse://user:pass@CLICKHOUSE-CLOUD-HOST:9440/app?secure=true
 ```
 
 Atlas connects over the native protocol: port `9000`, or `9440` with TLS (`secure=true`), the port
-ClickHouse Cloud uses (https://atlasgo.io/guides/clickhouse/clickhouse-cloud-atlas). Two query
+ClickHouse Cloud uses (https://atlasgo.io/guides/clickhouse/clickhouse-cloud-atlas). Three query
 parameters belong to Atlas and are removed before connecting; every other parameter is passed to the
 server, and ClickHouse settings passed this way apply to every query of the session
 (https://atlasgo.io/guides/clickhouse/session-settings):
@@ -218,6 +220,7 @@ server, and ClickHouse settings passed this way apply to every query of the sess
 |-----------|--------|
 | `mode=cluster` | Cluster mode: ``ON CLUSTER `{cluster}``` on every DDL statement (`references/migrations.md`, Cluster Mode). Any other value fails with `clickhouse: unknown mode "<value>"` |
 | `has_user_defined_zookeeper_path=true` | The server sets `user_defined_zookeeper_path`, which replicates UDFs on its own and rejects `ON CLUSTER` on their DDL, so Atlas leaves it out. Set it on both URLs, or commands fail with `target and dev databases disagree on has_user_defined_zookeeper_path, set it on both URLs` |
+| `has_workload_zookeeper_path=true` | The server sets `workload_zookeeper_path`, which replicates resources and workloads on its own and rejects `ON CLUSTER` on their DDL with `ON CLUSTER is not allowed because workload entities are replicated automatically`, so Atlas leaves it out. Set it on both URLs, or commands fail with `target and dev databases disagree on has_workload_zookeeper_path, set it on both URLs` |
 | Any ClickHouse setting | Applied to the session, such as `allow_suspicious_low_cardinality_types=1` or `max_execution_time=60` |
 
 - Set a setting the schema depends on, such as `allow_suspicious_low_cardinality_types`, on the dev URL
@@ -236,6 +239,8 @@ server, and ClickHouse settings passed this way apply to every query of the sess
 | `target and dev databases disagree on has_user_defined_zookeeper_path, set it on both URLs` | The parameter is on one URL only | Set it on both |
 | `clickhouse: unknown mode "<value>"` | `mode` set to something other than `cluster` | Use `mode=cluster`, or remove it |
 | `clickhouse: invalid has_user_defined_zookeeper_path value "<value>"` | The parameter is not a boolean | Use `has_user_defined_zookeeper_path=true` |
+| `target and dev databases disagree on has_workload_zookeeper_path, set it on both URLs` | The parameter is on one URL only | Set it on both |
+| `clickhouse: invalid has_workload_zookeeper_path value "<value>"` | The parameter is not a boolean | Use `has_workload_zookeeper_path=true` |
 | `connected database is not clean: ...` | `dev` holds objects | Use a Docker dev URL, or an empty database |
 | `dev database is not clean (found ...). Add a schema to the URL to limit the scope of the connection` | A server-scoped dev URL with a database-scoped desired state | Give the dev URL the target's scope, `docker://clickhouse/24.10/dev` |
 | `code: 81, message: Database <name> does not exist` | The URL names a database that does not exist | Create it, or use server scope |

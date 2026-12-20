@@ -7,7 +7,7 @@ account can start a free trial with it.
 
 ## What Lint Catches on Snowflake
 
-Snowflake has no engine-specific analyzers. These run on it (https://atlasgo.io/lint/analyzers):
+These run on Snowflake (https://atlasgo.io/lint/analyzers):
 
 | Code | Reports | Fix |
 |------|---------|-----|
@@ -46,9 +46,14 @@ lint {
   on failure. A file with DDL that fails halfway stays half applied, whatever `--tx-mode` says.
 - Atlas records each statement as it runs. After a failure, `atlas migrate status` shows the file as
   partially applied, and the next `migrate apply` continues from the statement that failed.
-- To recover, fix the failed statement and the ones after it, leave the statements that already ran
-  unchanged, and run `atlas migrate hash`. Editing a statement that already ran fails with
+- To recover when no other environment completed the file, fix the failed statement and the ones
+  after it, leave the statements that already ran unchanged, and run `atlas migrate hash`. Editing a
+  statement that already ran fails with
   `sql/migrate: history changed: statement 1 from file "..." changed`.
+- When another environment completed the file, such as production failing after staging applied it,
+  leave the file unchanged: that environment does not reapply it, so an edit leaves the two with
+  different schemas. Repair the failing database so the original statement runs, then rerun the
+  apply (https://atlasgo.io/versioned/troubleshoot#fixing-migration-failures).
 - Keep migration files small: one table change, or one object, per file, so a failure leaves little to
   untangle. Run them on the dev database first with `atlas migrate test`.
 - `atlas migrate down` works on Snowflake: it plans the reverse statements and checks them on the dev
@@ -59,7 +64,34 @@ lint {
 Atlas takes no lock on Snowflake: `migrate apply` and `schema apply` do not wait for each other, and
 `--lock-timeout` has no effect. Two deployments to one database at the same time can both run the same
 pending files. Serialize them in the deployment system, for example one concurrency group per target
-database in CI.
+database in CI, with `cancel-in-progress: false`: a job cancelled mid-run leaves a file half applied
+(https://atlasgo.io/guides/snowflake/ci-cd#running-one-job-at-a-time).
+
+## Drift Check Before Deploys
+
+The pre-apply drift check works on Snowflake. In the deploy env, it stops `migrate apply` before any
+file runs when the target changed outside Atlas, such as a manual `ALTER TABLE`:
+
+```hcl
+env "deploy" {
+  url = getenv("SNOWFLAKE_URL")
+  migration {
+    dir = "atlas://<repo>"
+  }
+  check "migrate_apply" {
+    drift {
+      on_error = FAIL
+    }
+  }
+}
+```
+
+- Deploy from the Schema Registry (`atlas://<repo>`): the check reads the expected state of the last
+  applied version from the registry, so the deploy env needs no dev database.
+- On a new database with no applied version, the check is skipped. On an existing database, start
+  with `on_error = CONTINUE`, fix or exclude what it reports, then switch to `FAIL`
+  (https://atlasgo.io/versioned/drift-detection#pre-apply-check).
+- The check runs only in `migrate apply`: `migrate lint` and `migrate test` do not run it.
 
 ## Revisions Table
 
@@ -79,8 +111,10 @@ database in CI.
 Snowflake makes many changes by dropping and creating the object (`references/objects.md`), and some
 Snowflake statements replace an object as a side effect:
 
-- A dropped and created dynamic, external, or Iceberg table loses its time travel history, and an
-  Iceberg table managed by Snowflake loses its data. Lint reports the `DROP` (`DS102`).
+- A dropped and created dynamic, external, or Iceberg table loses its time travel history, an
+  Iceberg table managed by Snowflake loses its data, and an external table with
+  `partition_type = USER_SPECIFIED` loses the partitions added with `ADD PARTITION`: add them again
+  after the migration. Lint reports the `DROP` (`DS102`).
 - A view change is `CREATE OR REPLACE VIEW`, which drops every grant on the view. With
   `permissions = true`, Atlas re-grants the declared ones in the same plan; grants made outside Atlas are
   lost. A function or procedure body change is a drop and a create, with the same effect on its grants.
@@ -101,8 +135,9 @@ Snowflake statements replace an object as a side effect:
 
 - `add_table { if_not_exists = true }`, `drop_table { if_exists = true }`, and
   `add_column { if_not_exists = true }` write the `IF [NOT] EXISTS` clause on tables of every kind and
-  on columns. `add_index` has no effect: Snowflake has no indexes
-  (https://atlasgo.io/versioned/diff#diff-policy):
+  on columns. `add_index { if_not_exists = true }` writes `CREATE INDEX IF NOT EXISTS` for a secondary
+  index added to an existing hybrid table, but not for indexes created with the table or for unique
+  constraints (https://atlasgo.io/versioned/diff#diff-policy):
 
   ```hcl
   diff {

@@ -52,7 +52,8 @@ Rules live in `.rule.hcl` files. The language reference is https://atlasgo.io/hc
 What these mean on Snowflake:
 
 - `table` covers every table kind: regular, transient, dynamic, hybrid, external, and Iceberg.
-- Unique constraints are `index` objects with `unique = true`; Snowflake has no other indexes.
+- Unique constraints are `index` objects with `unique = true`, and the secondary indexes of a hybrid
+  table are `index` objects with `unique = false`. Rules do not see an index's `include` columns.
 - `type` is the type as Atlas formats it, such as `NUMBER(38)` or `VARCHAR(255)`.
 - `lang` is `SQL`, `JAVASCRIPT`, `PYTHON`, `JAVA`, or `SCALA`.
 - `attr` children are named `comment`, and `collate` for a column with a collation.

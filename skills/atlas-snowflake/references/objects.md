@@ -15,12 +15,14 @@ Every Snowflake command needs `atlas login`. If `atlas whoami` shows no login, a
 |---------|-----------------|--------|-------|
 | Schemas, tables of every kind, constraints | Yes | `mode { tables = false }` turns tables off | Either |
 | Views | Yes | `views` | Either |
-| Functions and procedures | Yes | `funcs` | Either |
+| Functions, data metric functions, and procedures | Yes | `funcs` | Either |
+| Data metric functions set on tables | Yes | `funcs` | Either |
 | File formats, stages, sequences, tasks, pipes | Yes | `objects` | Either |
 | Account roles, database roles, users | No | `mode { roles = true }` | Database |
 | Grants | No | `mode { permissions = true }` | Database |
 | Tags and tag assignments | No | `mode "snowflake" { tags = true }` | Either |
 | Masking, row access, projection, aggregation, and join policies, and their attachments | No | `mode "snowflake" { policies = true }` | Either |
+| Storage lifecycle policies, and their attachments to tables | No | `mode "snowflake" { policies = true }` | Either |
 | Secrets | No | `mode "snowflake" { secrets = true }` | Either |
 | Alerts | No | `mode "snowflake" { alerts = true }` | Either |
 | Network rules | No | `mode "snowflake" { network_rules = true }` | Either |
@@ -61,7 +63,7 @@ Atlas does not inspect or plan the following. Create them outside Atlas, or in t
 the schema depends on them (`references/dev-database.md`):
 
 - Temporary tables, streams, and materialized views
-- Indexes on hybrid tables, other than primary keys and unique constraints
+- Partitions added to an external table with `ALTER EXTERNAL TABLE ... ADD PARTITION`
 - Ownership and future grants (`references/security.md`)
 - Whether a task is started or suspended: Atlas creates tasks and never runs `ALTER TASK ... RESUME`,
   so a new task stays suspended until someone resumes it
@@ -102,12 +104,13 @@ Atlas go with the dropped object:
 
 | Object | Recreated when | Altered in place |
 |--------|----------------|------------------|
-| `dynamic_table` | The query or `refresh_mode` changes, or a column is added or dropped | `target_lag`, `warehouse`, `cluster_by`, comment |
-| `external_table` | Its location, file format, pattern, partitioning, or refresh settings change | Columns, tags, and policies, through `ALTER TABLE` |
-| `iceberg_table` | `external_volume`, `catalog`, `base_location`, `partition_by`, `storage_serialization_policy`, or `iceberg_version` changes | `cluster_by`, `target_file_size`, `catalog_sync`, `log_event_level`, `enable_data_compaction`, `enable_iceberg_merge_on_read`, `error_logging`, `path_layout`, `replace_invalid_characters`, comment, columns |
+| `dynamic_table` | The query or `refresh_mode` changes, a column is added or dropped, `require_user`, `transient`, or an Iceberg setting (`iceberg`, `external_volume`, `catalog`, `iceberg_version`, `target_file_size`) changes, or the table switches between `as` and `refresh_using` | `target_lag`, `warehouse`, `cluster_by`, comment, `frozen_where`, `scheduler`, `initialization_warehouse`, `execute_as_user`, `use_secondary_roles`, `default_ddl_collation`, `log_level`, `data_metric_schedule`, search optimization |
+| `external_table` | Its location, file format, pattern, partitioning, or refresh settings change | Columns, tags, policies, `data_metric_schedule`, and data metric functions, through `ALTER TABLE` |
+| `iceberg_table` | `external_volume`, `catalog`, `catalog_namespace`, `base_location`, `partition_by`, `storage_serialization_policy`, or `iceberg_version` changes | `cluster_by`, `target_file_size`, `catalog_sync`, `log_event_level`, `enable_data_compaction`, `enable_iceberg_merge_on_read`, `error_logging`, `path_layout`, `replace_invalid_characters`, `iceberg_merge_on_read_behavior`, `enable_schema_evolution`, search optimization, comment, columns |
 | `interactive_table` | `cluster_by` or a dynamic table's query changes, `target_lag` is added or removed, or a column is added, dropped, or renamed | The `target_lag` value, `warehouse`, `initialization_warehouse`, comment, tags, policies, column comments |
 | `function`, `procedure` | The definition changes, such as the body, the handler, or an argument default; `secure` on a procedure | Comment, tags, `secure` on a function |
 | `masking_policy` | `arg`, `return`, or `exempt_other_policies` changes | The body (`as`), comment, tags |
+| `storage_lifecycle_policy` | `arg` changes; an `archive_tier` other than the one the policy already has (Snowflake keeps it even after archiving is turned off) | The body (`as`), `archive_for_days`, turning archiving on or off, comment, tags |
 | `pipe` | Anything but the alterable settings changes | `error_integration`, comment, tags |
 | `sequence` | `start` changes, or `order` turns on | `increment`, `order` turned off, comment |
 | `stage` | `credentials` change | Every other setting |
@@ -115,8 +118,15 @@ Atlas go with the dropped object:
 | `alert` | `schedule` is removed | `condition`, `action`, a changed `schedule`, `warehouse`, comment, tags |
 
 - Dropping and creating a dynamic table refreshes it again from scratch, on its warehouse.
+- A `dynamic_table` with `refresh_using` or `frozen_where` is changed with `CREATE OR ALTER`, which
+  keeps its rows. A column added in the middle, reordered, or retyped, a change to `require_user`,
+  `transient`, or an Iceberg setting, or a switch between `as` and `refresh_using` still drops and
+  creates it, which loses its rows.
 - Dropping a Snowflake-managed Iceberg table deletes its data. Review every `DROP ICEBERG TABLE` in a
   plan.
+- Recreating an `external_table` with `partition_type = USER_SPECIFIED` loses the partitions added with
+  `ALTER EXTERNAL TABLE ... ADD PARTITION`; lint reports the drop (`DS102`). Add them again after the
+  migration.
 - Snowflake does not keep the `as` query of a static interactive table (one without `target_lag`), so
   changing it is detected only when it adds, drops, or renames a column.
 - Recreating a static interactive table re-snapshots its data, and its drop cannot be reversed.
@@ -203,8 +213,12 @@ Renames have no `renamed_from` attribute on Snowflake:
   replace; Atlas grants the declared ones again when `permissions = true` (`references/security.md`).
 - Inspection stores the body the way Snowflake reports it, with a trailing `;`, and the view's columns.
 - `secure = true` makes the view `SECURE`. Changing it replaces the view.
-- Views, dynamic tables, functions, procedures, tasks, and policies get their dependencies from their
-  bodies. When a body references an object Atlas cannot resolve, add `depends_on`.
+- In a desired state written in HCL, Atlas does not read dependencies from the `as` or `refresh_using`
+  of a view or dynamic table: only `depends_on` sets them. `atlas schema inspect` writes them as
+  `depends_on`. Declare `depends_on` for every object the body reads. Without it, a dynamic table that
+  reads an Iceberg table is created before it, and the create fails with `002003 ... does not exist`.
+- Functions, procedures, tasks, and policies get their dependencies from their bodies. When a body
+  references an object Atlas cannot resolve, add `depends_on`.
 
 ## Functions and Procedures
 
@@ -240,9 +254,14 @@ Renames have no `renamed_from` attribute on Snowflake:
 - A changed policy body is `ALTER ... POLICY ... SET BODY`. A changed signature (`arg` blocks or
   `return`) recreates the policy. Snowflake refuses to drop a policy that is still attached, so review
   the order of the detach and the drop in the plan before applying.
-- Which policy kinds each object takes: tables, dynamic tables, and Iceberg tables take all five; hybrid
-  tables take row access and masking; external tables take row access, join, and masking on columns;
-  interactive tables take row access, aggregation, join, and masking on columns; views take all five.
+- A tag holds one masking policy per data type. Atlas sets a tag's `masking_policies` after the tag
+  and the policies exist, and unsets them before it drops either one. Changing the list to another
+  policy of the same data type is a single `ALTER TAG ... SET MASKING POLICY ... FORCE`, so the tagged
+  columns stay masked. Reading a tag's masking policies needs both `policies = true` and `tags = true`.
+- Which policy kinds each object takes: tables, dynamic tables, and Iceberg tables take all five, and
+  `table` and `dynamic_table` blocks also take a storage lifecycle policy; hybrid tables take row
+  access and masking; external tables take row access, join, and masking on columns; interactive
+  tables take row access, aggregation, join, and masking on columns; views take all five.
 
 ## Secrets
 

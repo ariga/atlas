@@ -9,6 +9,12 @@ Create the branch `atlas-onboard/<unit>-1` (Rule 4) and work in the unit's direc
 
 ## 1.1 Write `atlas.hcl`
 
+The config is always named `atlas.hcl`, in lowercase: Atlas looks for that name, and Linux CI runners,
+unlike macOS and Windows, tell `Atlas.hcl` apart from it. Rename a config that has another name or
+casing, such as `Atlas.hcl` or `atlas.ch.hcl`, with `git mv`. Database suffixes such as `.ch.hcl` or
+`.pg.hcl` belong on schema files (`schema.ch.hcl`), where they turn on editor support
+(https://atlasgo.io/atlas-schema/hcl#file-naming-for-editor-support).
+
 ```hcl
 atlas {
   cloud {
@@ -82,9 +88,19 @@ same engine and version as the target, so replace the version with the target's,
 | Spanner | | `docker://spanner/latest`, or `docker://spannerpg/latest` for the PostgreSQL dialect |
 | SQLite | `sqlite://dev?mode=memory` | |
 
-Redshift, Snowflake, and Databricks do not run in Docker: point `dev` at a separate, empty database (a
-catalog on Databricks) on the same service, as the page shows. `docker://` dev URLs need Docker, locally
-and on CI runners.
+Redshift, Snowflake, and Databricks do not run in Docker. Point `dev` at the Atlas Verification Engine,
+which runs in memory with no database or credentials, or at a separate, empty database (a catalog on
+Databricks) on the same service, as the page shows. The verification engine does not replicate the
+database, so verify each migration on a live dev database or staging before production
+(https://atlasgo.io/concepts/dev-database#verification-engine):
+
+| Engine | Schema scope | Database scope |
+|--------|--------------|----------------|
+| Snowflake | `snowflake+memory:///DEV/PUBLIC` | `snowflake+memory:///DEV` |
+| Databricks | `databricks+memory://?catalog=dev&schema=default` | `databricks+memory://?catalog=dev` |
+| Redshift | `redshift+memory:///dev?search_path=public` | `redshift+memory:///dev` |
+
+`docker://` dev URLs need Docker, locally and on CI runners.
 
 The exported schema can depend on objects the unit does not manage, such as an extension, a function in
 another schema, or a provider role. A new dev database does not have them, so Atlas cannot load the

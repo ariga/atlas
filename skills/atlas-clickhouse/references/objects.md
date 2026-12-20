@@ -22,6 +22,8 @@ object needs a scope, and some need a flag in the env's `schema.mode` block:
 | Row policies | Server | With `mode "clickhouse" { policies = true }` |
 | Settings profiles | Server | With `mode "clickhouse" { settings_profiles = true }` |
 | Named collections | Server | With `mode "clickhouse" { named_collections = true }` |
+| Workload scheduling resources | Server | With `mode "clickhouse" { resources = true }` |
+| Workloads | Server | With `mode "clickhouse" { workloads = true }` |
 
 A `mode "clickhouse"` block also accepts the generic flags, such as `roles`, `permissions`, and
 `sensitive`. A database-scoped URL never inspects server-level objects, so a desired state that declares
@@ -205,6 +207,28 @@ Named collections need `named_collections = true`, server scope, and a user allo
 - Inspection never reads named collections on ClickHouse Cloud, or below 23.10. There, a declared
   collection is planned for creation on every run, and an existing one is never changed or dropped.
 
+## Resources and Workloads
+
+Workload scheduling resources and workloads need ClickHouse 24.11 or later, server scope, and
+`resources = true` and `workloads = true` in `mode "clickhouse"`
+(https://atlasgo.io/hcl/clickhouse#resource, https://atlasgo.io/hcl/clickhouse#workload). Turn both on
+together, and declare every workload already on the server, or the plan drops it. With `workloads` off,
+a plan that drops a resource a workload still names fails with
+`Workload entity '<name>' cannot be dropped. It is referenced by: <workload>`.
+
+- Below 24.11, inspection reads neither, and the server rejects their statements.
+- The resource items a server accepts depend on its version. Disk items work from 24.11.
+  `MASTER THREAD`, `WORKER THREAD`, and `QUERY` need a newer 25.x server (25.3 rejects them, 25.8
+  accepts them), and `MEMORY RESERVATION` a newer 26.x one (26.3 rejects it). An older server fails
+  with `Syntax error`: run the dev database on the target's version.
+- ClickHouse has no `ALTER RESOURCE` or `ALTER WORKLOAD`: any change, a new `parent` included, is
+  planned as `CREATE OR REPLACE RESOURCE` or `CREATE OR REPLACE WORKLOAD`.
+- `parent` and a setting's `resource` take a reference, or a string naming one Atlas does not manage.
+- A query runs in the workload its `workload` setting names. To place the queries of a user or role in
+  one, set `workload` in a settings profile assigned to them (`references/security.md`).
+- In cluster mode, their DDL carries `ON CLUSTER`, unless both URLs set
+  `has_workload_zookeeper_path=true` (`references/dev-database.md`).
+
 ## Normalized Definitions
 
 ClickHouse rewrites expressions when it stores them: defaults, TTLs, sort keys, partition keys, and view
@@ -237,5 +261,5 @@ never changed or dropped:
 - A password change in a migration file, or a password removal (`references/security.md`, Passwords).
 - Value changes of named collections, without the sensitive mode.
 - The `skip` diff policy has no option for dictionaries, named collections, row policies, settings
-  profiles, or WASM modules: to keep Atlas from dropping undeclared ones, turn off their `mode` flag
-  (`references/migrations.md`, Diff Policies).
+  profiles, WASM modules, resources, or workloads: to keep Atlas from dropping undeclared ones, turn off
+  their `mode` flag (`references/migrations.md`, Diff Policies).

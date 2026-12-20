@@ -18,11 +18,11 @@ claude plugin marketplace add ariga/atlas
 claude plugin install atlas@ariga
 ```
 
-Codex, Cursor, or GitHub Copilot, from the root of your repository:
+Codex, Grok Build (Cursor), or GitHub Copilot, from the root of your repository:
 
 ```bash
-npx skills add ariga/atlas -a codex -y   # or: -a cursor, -a github-copilot
+npx skills add ariga/atlas -a codex -y   # or: -a grok, -a github-copilot
 ```
 
-To onboard a project, run `/atlas:atlas-onboard` in Claude Code, `/atlas-onboard` in Cursor or
-Copilot, or `$atlas-onboard` in Codex.
+To onboard a project, run `/atlas:atlas-onboard` in Claude Code, `/atlas-onboard` in
+Grok Build (Cursor) or Copilot, or `$atlas-onboard` in Codex.

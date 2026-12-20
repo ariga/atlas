@@ -26,7 +26,7 @@
         "./atlas-snowflake",
         "./atlas-spanner"
       ],
-      "version": "d66e97a25526",
+      "version": "0f2099e92305",
       "description": "Atlas skills for coding agents: database schema management with the Atlas CLI, guided onboarding of a project onto Atlas, the CI/CD steps of the Atlas actions, the Atlas Kubernetes Operator, and the specifics of each database: PostgreSQL, MySQL and MariaDB, SQL Server and Azure SQL, ClickHouse, Snowflake, Databricks, Databricks Lakebase, Redshift, Oracle Database, and Google Cloud Spanner.",
       "author": {
         "name": "Ariga",

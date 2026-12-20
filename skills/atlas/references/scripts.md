@@ -274,6 +274,15 @@ the agent's own context would otherwise receive PII (`email`, `ssn`, `phone`, `*
 a default for every query. Declare a top-level `mask "<name>"` once and apply it with `use = [mask.<name>]`.
 Masking protects the serialized output, not data at rest, so it does not replace restricting the query.
 
+For free text, `entities = [EMAIL, PHONE]` masks only the entities found in a value and keeps the rest
+of it, and `entities = [ALL]` takes every entity: `CREDIT_CARD`, `EMAIL`, `IBAN`, `IP`, `MAC`, `PHONE`,
+`SSN`, and `URL`. `REDACT` writes the entity name, such as `<EMAIL>`, `PARTIAL` and `HASH` mask each
+entity, and `REPLACE` does not take `entities`. Entities are matched by format, so names and street
+addresses stay unmasked: mask a column that holds only sensitive values as a whole.
+
+A top-level mask can also group other masks, with `use = [mask.pii, mask.phones]` as its only
+attribute. Test datasets apply the same masks to the rows they load (`references/testing.md`).
+
 ## Testing Scripts
 
 Scripts are tested with the Atlas testing framework. A `script` command inside a `test "schema"`,
@@ -338,8 +347,60 @@ atlas script push --file "file://scripts" db-monitors
 atlas script query --url "$URL" --file "atlas://db-monitors" --run '^pending_orders$' --quiet
 ```
 
-Pushing again publishes a new version. In `atlas.hcl`, `script { src = "file://scripts" repo { name = "db-monitors" } }`
-binds an env to its registry repo.
+Pushing again publishes a new version in Atlas Cloud. In `atlas.hcl`, a `repo` block in the env's
+`script` block binds the env to its registry repo:
+
+```hcl
+env "prod" {
+  script {
+    src = "file://scripts"
+    repo {
+      name = "db-monitors"
+    }
+  }
+}
+```
+
+### OCI registries and Amazon ECR
+
+From Atlas v1.4.3, the script `repo` block also takes `url` and `backup` (a list). Both accept bucket
+URLs, an OCI registry (`oci://`), and a private Amazon ECR repository (`ecr://`):
+
+```hcl
+env "prod" {
+  script {
+    src = "file://scripts"
+    repo {
+      name = "app"
+      url  = "ecr://123456789012.dkr.ecr.us-east-1.amazonaws.com/atlas-scripts"
+    }
+  }
+}
+```
+
+```bash
+atlas script push --env prod
+atlas script exec --env prod --file atlas://app --url "$DATABASE_URL" --run '^archive_dormant$'
+```
+
+- `url`: the push goes to the registry, not Atlas Cloud, and fails if that write fails. Reads try the
+  `url`, then each backup in order, and never ask Atlas Cloud.
+- Only `backup`: the push goes to Atlas Cloud, then every backup, and succeeds when any of them took it.
+  Reads ask Atlas Cloud first, and fall back to the backups only on not found, network errors,
+  timeouts, 429, and 5xx, never on unauthorized or quota errors.
+- Reads use the `script.repo` of the env given with `--env`. Without `--env`, `atlas://` reads Atlas
+  Cloud only. With `script.src` set to `file://...`, a command without `--file` runs the local files.
+- `ecr://` takes no credentials: Atlas signs in with the AWS credentials and region of the environment,
+  and the region must be the registry's. `?role_arn=<role ARN>` assumes a role first. The repository
+  must already exist, with mutable tags. ECR Public is not accepted.
+- `oci://<user>:<token>@<host>/<repo>` carries its credentials: build it with `getenv()` and wrap the
+  token in `urlescape()`, never a literal. Docker credential helpers are not read. GHCR needs a classic
+  token (`write:packages` to push). Add `?plain_http=1` for a registry without TLS.
+- The registry keeps only the latest push, with no version history. Script files pushed to a `url` or
+  a backup need distinct base names.
+- Script commands still require `atlas login` with `url` set.
+- Migration directories don't accept `oci://` or `ecr://` URLs.
+- Setup, IAM, and GitHub Actions: https://atlasgo.io/scripts/outside-atlas-cloud
 
 ## Agent Workflow
 
@@ -378,6 +439,12 @@ binds an env to its registry repo.
 | `command requires 'atlas login'` or `available only to Atlas Pro users` | Run `atlas login` |
 | `tx` command or `http` rejected | Set `tx { mode = NONE }` in an `exec` script, or `policy { tx { mode = MANUAL } }` in a loop |
 | `expect_rows` mismatch | The write affected a different row count. The run aborted and rolled back; inspect the predicate |
+| `use, token attributes/blocks are mutually exclusive` | A mask that groups others with `use` takes no other attribute. Move `token`, or the attribute the error names, to the masks it groups |
+| `script file name "<name>" is used more than once` | Two sources hold files with the same base name, and a push to a `url` or backup needs distinct names. Rename one |
+| `pulling script repository "<name>": repo url "<url>": manifest <tag>: file does not exist` | Nothing was pushed under that name to the registry. Push first, and match the name after `atlas://` to `repo.name` |
+| `get ECR credentials for <host>: ...` | No AWS credentials, a region other than the registry's, or a role that can't be assumed. Sign in to AWS and set the region |
+| `login to <registry>: ...` | The registry refused the credentials in the `oci://` URL. For GHCR, use a classic token |
+| `invalid oci:// backup URL, percent-encode any "/", "?" or "#" in its credentials` | Wrap the token in `urlescape()` in `atlas.hcl` |
 
 ## Documentation
 
@@ -388,3 +455,4 @@ binds an env to its registry repo.
 - [Masking](https://atlasgo.io/scripts/masking)
 - [Testing scripts](https://atlasgo.io/scripts/testing)
 - [Scheduled monitors on Kubernetes](https://atlasgo.io/scripts/kubernetes)
+- [Script repositories outside Atlas Cloud](https://atlasgo.io/scripts/outside-atlas-cloud)

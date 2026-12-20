@@ -134,6 +134,7 @@ its Files section to `../<skill>/references/<name>`.
 | `default auth: databricks CLI not found` | The profile gets its token from the Databricks CLI: install it where Atlas runs (Rule 3) |
 | `Endpoint name expects 'projects/{project_id}/branches/{branch_id}/endpoints/{endpoint_id}' format` | `endpoint` must be the full endpoint path (Rule 2) |
 | `OAuth authentication is not supported with pooled connections` | Use the endpoint host, not the `-pooler` host (Rule 2) |
+| `The endpoint has been disabled. Enable it using the API and retry.` | The endpoint's compute is disabled: enable it, then rerun |
 | `This API is disabled for users without the workspace-access entitlement` | Turn on Workspace access for the service principal (Rule 3) |
 | A valid token fails to log in | The URL user must be the Postgres role of the identity the token is issued to (Rule 2) |
 | `cannot drop function grant_... because other objects depend on it (2BP01)` | Exclude the three functions by exact name (Rule 5) |

@@ -384,7 +384,8 @@ Rules that keep the plan usable at deploy time:
   drifted the database, or the change skipped CI), the `lint { review }` policy decides whether it
   pauses. With `review = ALWAYS` on `prod` it pauses and prints a registry link where a human approves.
   The `schema/apply` action waits only with its `lint-review` input (and `wait-timeout`); without them
-  the step fails with the link, and a rerun after approval applies the plan.
+  the step fails with the link, and a rerun after approval applies the plan. With a custom registry
+  (`repo { url }`), the plan is approved with `atlas schema plan approve --url <plan>` instead.
 
 ## Other CI Platforms
 

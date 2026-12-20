@@ -27,6 +27,7 @@ the tables below, fix the cause, and push; never rerun a deploy, approve a plan,
 | `Failed to download atlas-action binary from all sources` | The runner cannot reach `atlasbinaries.com` and `release.ariga.io`, or the step is pinned to the SHA of a commit with no published binary (anything but a release from v1.15.4 on) | Allow the hosts, or build with `ariga/atlas-action/setup@<sha>` |
 | Steps pinned to `@master` behave like an old release | `@master` downloads a binary that stopped updating in March 2025 | Pin `@v1` or a release tag |
 | A step fails right after the download on an ARM or macOS runner | The downloaded binary is `linux/amd64` | Add `ariga/atlas-action/setup` before the steps; Windows runners are not supported |
+| `sql/sqlclient: unknown driver "snowflake"` | `setup-atlas` installed a build without the driver; Snowflake ships in the extended build | Set `flavor: snowflake` on `ariga/setup-atlas` in every job that opens the URL (https://atlasgo.io/integrations/github-actions#arigasetup-atlas) |
 | `looking up atlas-cli: exec: "atlas": executable file not found in $PATH` | No `setup-atlas` before the step | Add `ariga/setup-atlas@v0` to the job |
 | `no action found for the current environment` | The binary ran outside a supported CI (no `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BITBUCKET_PIPELINE_UUID`, `TF_BUILD`, or `TEAMCITY_VERSION`) | Run it as a CI step; on other CI systems run the CLI (`references/platforms.md`) |
 | `The specified Atlas version does not exist or is no longer supported.` | `setup-atlas` is pinned to a CLI version that was retired (https://atlasgo.io/cli-reference#distributed-binaries) | Move `version` to a current release, and keep moving it on purpose: Dependabot updates action refs, not this input |
@@ -40,6 +41,7 @@ the tables below, fix the cause, and push; never rerun a deploy, approve a plan,
 | `the input "<name>" got invalid value for boolean` | A boolean input that is not `true` or `false` | Quote it: `"true"` |
 | `the input "vars" is not a valid JSON string` | `vars` is not a JSON object | `vars: '{"var1": "value1", "var2": "value2"}'` |
 | `the input "<name>" got invalid value for duration` | `wait-timeout` or `wait-interval` without a unit | `30s`, `5m`, `30m` |
+| `config file "atlas.hcl" was not found` | No config in the step's working directory, or one named differently, such as `Atlas.hcl`, which loads on macOS and Windows but not on Linux runners | Rename it to `atlas.hcl`, and set `working-directory` to its directory |
 
 ## Login and Tokens
 
@@ -48,7 +50,11 @@ the tables below, fix the cause, and push; never rerun a deploy, approve a plan,
 | `command requires 'atlas login'`, `available only to Atlas Pro users`, `are available to logged-in users only`, `login is required to use the '<driver>' driver` | No login in this job: `cloud-token` missing or empty (fork pull request, protected GitLab variable), or the plan lacks the feature | Pass the bot token to `setup-atlas`; check the secret is readable by this event. A user without an account starts a free trial with `atlas login` |
 | `'atlas login' is required for organization <org> as specified in atlas.hcl` | The token belongs to another organization | A bot token from the organization `atlas.hcl` pins |
 | `required input "cloud-token" is missing` | `monitor/schema` without its own token | Pass `cloud-token` to that step |
-| A merge job cannot push or approve after protected flows were turned on | The bot has no role on the repo | Give the bot the Writer role on the repo (https://atlasgo.io/cloud/roles-and-permissions) |
+| `<bot> does not have write access to <repo> directory`, or a merge job cannot push or approve after protected flows were turned on | The bot has no role on the repo | Give the bot the Writer role on the repo (https://atlasgo.io/cloud/roles-and-permissions) |
+| The production job ran right after staging, without waiting for approval | The `production` environment has no required reviewers, or the plan does not offer them (private repositories need GitHub Enterprise) | Add required reviewers to the environment; without them, deploy production from a manually started workflow (`workflow_dispatch`) |
+| `This token is not allowed to perform this action, which requires a bot with full access.`, `This token is not allowed to make changes.` | The bot's access level is Read-only or CLI only, and the step pushes or makes another change: `schema/push`, `migrate/push` | An organization admin sets the bot to Full access on its page in Atlas Cloud. It applies from the next request, with no new token (https://atlasgo.io/cloud/bots#access-levels) |
+| `This token is not allowed to perform this action, which requires a bot with read access.` | The bot is CLI only, and the step reads a registry repo | An organization admin sets the bot to Full access (https://atlasgo.io/cloud/bots#access-levels) |
+| `migrate/apply` applies the migrations, then prints one of the errors above | The bot is Read-only, or CLI only with a local migration directory, so Atlas Cloud rejects the deployment report. With an `atlas://` directory, a CLI only bot fails before applying | Full access for every bot that deploys (https://atlasgo.io/cloud/bots#access-levels) |
 | `Branch "<name>" is not allowed to deploy to <environment> due to environment protection rules.` | A job that names a protected environment ran on another branch | Run it only on the default branch: a `push` trigger on it, or `if: github.ref == 'refs/heads/main'` |
 | Views, functions, triggers, or extensions missing from a plan or a generated migration | The job is logged out: inspect and diff leave out the objects that need the login, with at most a notice in the log | Log in with `setup-atlas`; pin the organization in `atlas.hcl` so a logged-out job fails (`references/setup.md`) |
 | `drop enum type "<name>": pq: cannot drop type <name> because other objects depend on it` from `migrate/diff` | The job is logged out, so Atlas does not manage the function that uses the type | Log in with `setup-atlas` (functions need the login) |
@@ -99,6 +105,7 @@ the tables below, fix the cause, and push; never rerun a deploy, approve a plan,
 | Message | Cause | Fix |
 |---------|-------|-----|
 | `connected database is not clean: ... baseline version or allow-dirty is required` | First deploy to a database with existing objects | `baseline = "<version>"` in the env's migration block |
+| A deploy job fails with `"url" not set` or `sql/sqlclient: missing driver` | The URL secret is empty in the job: the job names no environment, or its environment has no such secret, such as one the job's first run created | The user creates the environment and its secret (`references/setup.md`), and the job names it with `environment:` |
 | `invalid port ":<text>" after host` or `net/url: invalid userinfo` | The password in the URL secret has characters URLs reserve, such as `#`, `?`, `@`, or `/` | Store the password percent-encoded, or in its own secret that `atlas.hcl` escapes with `urlescape` (`references/setup.md`; https://atlasgo.io/faq/url-special-chars) |
 | `missing scheme for dir url. Did you mean "file://<path>"?` | `dir` has no scheme | `dir: file://migrations` or `atlas://<repo>` |
 | `"<path>" is not a dir` | `dir` points at a schema file, not a migration directory | A migration directory; desired-state files deploy with `schema/apply` |
@@ -120,6 +127,16 @@ the tables below, fix the cause, and push; never rerun a deploy, approve a plan,
 | `the schema plan "<name>" was not approved within the specified waiting period` | Ad-hoc approval timed out | The user approves the linked plan; rerun |
 | `schema plan not found` while waiting | The pending plan was deleted in Atlas Cloud during the wait | Rerun the step |
 | `No pending schema plan found` (approve) | Nothing was planned for this transition | Rerun `schema/plan` before deploying |
+| `cannot apply a migration plan in a PENDING state` | `schema/apply` with `lint-review` and no `wait-timeout` found or created a pending plan | The user approves the plan the message names, then reruns; or set `wait-timeout` |
+| `403 DENIED: The token provided does not match expected scopes` | A fine-grained personal access token in an `oci://` URL for GHCR | `github.token` with `packages` permission in Actions (`references/setup.md`); a classic token locally |
+| `repo url "<url>": file does not exist` | The custom registry has no `latest`: every push to it was tagged | Push once without a tag; `schema/push` pushes `latest` by default |
+| `repo url "<url>": invalid URL. If the username or password contains special characters, they must be URL-encoded.` | A bot actor such as `renovate[bot]` as the username of an `oci://` URL | Use the fixed username `x-access-token`: GHCR ignores the username |
+| `invalid repository name "<path>"` | Capital letters in the `oci://` path, such as `${{ github.repository }}` of a repository named with capitals | Write the path in lowercase |
+| `ecr:// backup URLs do not take credentials, the AWS credentials of the environment are used` | A `user:pass@` part in an `ecr://` URL | Remove it: Atlas signs in with the AWS credentials of the environment |
+| `<host> is not the host of a private Amazon ECR registry (<account>.dkr.ecr.<region>.amazonaws.com), use an oci:// URL for other registries` | A host that isn't a private ECR registry, including public ECR (`public.ecr.aws`) | Use the private registry's host, or an `oci://` URL for other registries |
+| `get ECR credentials for <registry host>: <AWS SDK error>` | No AWS credentials, no region, or `AccessDenied` on `GetAuthorizationToken` or `AssumeRole` | Run `configure-aws-credentials` before the Atlas steps and set the region; for `AccessDenied`, check the role's permissions policy, and with `role_arn` the trust policy of that role (`references/setup.md`) |
+| `Not authorized to perform sts:AssumeRoleWithWebIdentity` in `configure-aws-credentials` | The job's `sub` claim matches no entry of the IAM role's trust policy, such as a job that sets `environment` | Add the job's claim to the trust policy (https://atlasgo.io/integrations/github-actions/amazon-ecr#create-the-iam-role) |
+| `oci:// and ecr:// backups are not supported for migration directories yet` | An `oci://` or `ecr://` URL on a migration directory | Schema repos, and script repos from Atlas v1.4.3, can be stored in an OCI registry or ECR; keep migration directories in Atlas Cloud or blob storage |
 | `` `atlas schema plan` completed with lint errors `` | The plan breaks the policy | Change the schema, or a PR-description directive with approval |
 
 ## Drift, Security Scan, Data Scripts

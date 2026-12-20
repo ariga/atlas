@@ -69,6 +69,76 @@ jobs:
 Without the step, the developer resolves it locally: merge the base, take either side of `atlas.sum`,
 `atlas migrate rebase <version>`, `atlas migrate hash`, and lint again (`atlas/references/versioned.md`).
 
+## Stacked Pull Requests
+
+In a GitHub stack, each pull request targets the branch of the one below it. A migration that lands on
+the stack's base branch, or on a lower pull request, makes the `atlas.sum` of every pull request above it
+conflict, and GitHub's rebase cannot resolve it. With `stack: true` (atlas-action v1.19.0 or later),
+`migrate/autorebase` restacks the stack: it rebases each pull request onto the one below it, from the
+bottom up, and renames only that pull request's migration files so they sort after the ones below. It
+pushes all the branches of the stack at once, with `--force-with-lease`.
+
+```yaml
+name: Restack Atlas Migrations
+on:
+  push:
+    branches: ['**']                        # every branch, main included
+jobs:
+  migrate-auto-rebase:
+    concurrency:                            # restacks must not overlap
+      group: atlas-autorebase
+      queue: max
+    permissions:
+      contents: write                       # push the restacked branches
+      pull-requests: read                   # read the pull requests and their stacks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ariga/setup-atlas@v0
+        with:
+          cloud-token: ${{ secrets.ATLAS_TOKEN }}
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.PAT }}         # so CI runs on the restacked pull requests
+          fetch-depth: 0
+      - name: Configure git
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+      - uses: ariga/atlas-action/migrate/autorebase@v1
+        with:
+          dir: file://migrations
+          stack: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+```
+
+- Each run restacks the stack of the pushed branch and every open stack that targets it, so a push to
+  `main` covers the stacks built on `main`. A pull request that is not stacked, and targets the base
+  branch, gets the same rebase as without `stack`.
+- The checkout token pushes the restack. With the default `GITHUB_TOKEN`, the pushes start no `push`
+  workflows, `pull_request` workflows wait for approval, and a restack that creates a new version of a
+  workflow file is rejected. With a PAT, CI runs on the restacked pull requests, and each pushed branch
+  starts one more run that finds nothing to restack. Use a fine-grained token limited to the repository,
+  with Contents read and write, and Workflows only if stacks change workflow files.
+- It does nothing when the stack's migrations do not conflict: GitHub rebases such a stack from the pull
+  request page.
+- It rewrites the branches: run `git pull --rebase` before committing again.
+- GitHub Actions only, and not with `base-sha` or `force-rebase`. It resolves only the `atlas.sum` of
+  `dir`. In formats other than Atlas's, it replays the commits but cannot rename the files, and the run
+  fails when they do not already sort after the ones below.
+- The replayed commits are not signed: a branch that requires signed commits rejects the push unless the
+  workflow sets up commit signing.
+- Keep `migrate/lint` on pull requests: the restack reorders files, it does not re-plan them.
+
+When the action cannot restack safely, the run fails with the reason and pushes nothing, for example
+`stack #4: #1 (orders): conflicts with main in README.md. Nothing was pushed.` It refuses a conflict in
+any file other than `atlas.sum`, a pull request that does not target the branch below it, a merge commit
+with changes of its own, edits to the lower pull request's migration files after a restack changed them,
+commits the lower pull request no longer has, and a checkpoint file. The developer restacks locally:
+`gh stack rebase`, resolve other files as usual, resolve `atlas.sum` with
+`atlas migrate rebase <version>` on the branch's own versions and `atlas migrate hash`, then
+`gh stack push`. Guide: https://atlasgo.io/integrations/github-actions/stacked-pull-requests.
+
 ## Out-of-Order Migrations
 
 Teams that deploy branches to shared environments before merge (git-flow hotfixes, a `develop` branch

@@ -67,8 +67,9 @@ permission {
 }
 ```
 
-- `for` takes a `schema`, `table`, `view`, `materialized`, `function`, or `procedure` reference.
-  Catalogs are not objects in Atlas: grant `USE CATALOG` and other catalog privileges outside Atlas.
+- `for` takes a `schema`, `table`, `view`, `materialized`, `streaming_table`, `function`, or `procedure`
+  reference. Catalogs are not objects in Atlas: grant `USE CATALOG` and other catalog privileges
+  outside Atlas.
 - Privileges are written with underscores in HCL and with spaces in SQL: `USE_SCHEMA` plans
   `GRANT USE SCHEMA ON SCHEMA ...`. The accepted names are `ALL_PRIVILEGES`, `APPLY_TAG`, `BROWSE`,
   `CREATE_FEATURE`, `CREATE_FUNCTION`, `CREATE_MATERIALIZED_VIEW`, `CREATE_MODEL`, `CREATE_SCHEMA`,
@@ -107,9 +108,11 @@ permission {
 }
 ```
 
-`ref()` takes a schema, a table, a view, or a materialized view. In a `composite_schema`, one part can
-declare the objects and another the grants on them; both load on the dev catalog, so the grants plan
-as ordinary ones (https://atlasgo.io/atlas-schema/projects#data-source-composite_schema).
+`ref()` takes a schema, a table, a view, or a materialized view. `ref("streaming_table....")` resolves
+only a streaming table the HCL declares, and fails otherwise. Declare the streaming table and reference
+it with `for = streaming_table.<name>`. In a `composite_schema`, one part can declare the objects and
+another the grants on them; both load on the dev catalog, so the grants plan as ordinary ones
+(https://atlasgo.io/atlas-schema/projects#data-source-composite_schema).
 
 ### Rewrites keep grants
 
@@ -118,6 +121,9 @@ change rewrites one of them (`references/objects.md`), Atlas plans the grants ag
 rewrite, so the plan shows `GRANT` statements for privileges that did not change. That is expected. A
 plain view without `column` blocks changes its query with `ALTER VIEW ... AS`, which keeps its grants.
 A view with `column` blocks is rewritten with `CREATE OR REPLACE VIEW` instead, followed by its grants.
+
+A streaming table is never rewritten: `CREATE OR REFRESH STREAMING TABLE` keeps its grants, so its
+plans hold only the grants that changed.
 
 ## Ownership
 
@@ -192,5 +198,6 @@ table "persons" {
 | `unknown attribute grantable in block of type permission` | The block asks for `WITH GRANT OPTION`, which Databricks does not have | Remove `grantable` |
 | `no privileges specified for ACL on ...` | An empty `privileges` list | List at least one privilege |
 | `unsupported external object kind "..."` | `ref()` names an object kind other than a schema, table, view, or materialized view | Grant on that object outside Atlas |
+| `find streaming table for permission.for: referenced table "<name>" not found` | `permission.for` names a streaming table the HCL does not declare | Declare it and use `for = streaming_table.<name>` |
 | The first plan revokes grants nobody asked to change | The mode is on, and the schema does not declare the target's existing grants | Inspect with the mode on, and copy the grants into the schema |
 | Grants are missing from inspection | `mode { permissions = true }` is off | Turn it on in the env's `schema` block |

@@ -1,6 +1,6 @@
 ---
 name: atlas-postgres
-description: "PostgreSQL specifics for Atlas: dev database and URL scope (search_path), extensions, roles and grants, default privileges (ALTER DEFAULT PRIVILEGES, default_permission), ownership, row-level security, sequences and serial or identity columns, enums and column type changes, partitions, triggers, concurrent indexes, lock-safe migrations, schema and migration tests, custom lint rules, managed services (RDS, Cloud SQL, Supabase, Neon, Azure), and connection poolers. Use with the atlas skill whenever Atlas manages a PostgreSQL database."
+description: "PostgreSQL specifics for Atlas: dev database and URL scope (search_path), extensions, roles and grants, default privileges (ALTER DEFAULT PRIVILEGES, default_permission), ownership, row-level security, sequences and serial or identity columns, enums and column type changes, partitions, triggers, concurrent indexes, lock-safe migrations, schema and migration tests, custom lint rules, managed services (RDS, Aurora, Cloud SQL, AlloyDB, Supabase, Neon, Azure, HorizonDB), and connection poolers. Use with the atlas skill whenever Atlas manages a PostgreSQL database."
 ---
 
 # Atlas for PostgreSQL
@@ -17,12 +17,12 @@ This skill is `SKILL.md` plus seven reference files under `references/`, each se
 
 | File | Read it for |
 |------|-------------|
-| `references/dev-database.md` | The dev URL and its scope, `atlas tool docker`, the `docker` block and `baseline`, extensions, RDS, Cloud SQL, Supabase, Neon, Azure, connection URLs |
+| `references/dev-database.md` | The dev URL and its scope, `atlas tool docker`, the `docker` block and `baseline`, extensions, RDS, Aurora, Cloud SQL, AlloyDB, Supabase, Neon, Azure, HorizonDB, connection URLs |
 | `references/security.md` | Roles and users, GRANT and REVOKE, default privileges (`ALTER DEFAULT PRIVILEGES`, `default_permission`), ownership, row-level security, provider admin roles |
 | `references/objects.md` | Sequences, serial and identity columns, enums, domains, column type changes, functions, triggers, views, partitions, indexes, what Atlas does not manage |
 | `references/hcl.md` | Writing the schema in HCL: the `NOT NULL` default, column types and `sql()`, defaults, references, keys, indexes, table settings, function bodies, seed data, input variables |
-| `references/migrations.md` | Locks and concurrent indexes, `PG*` lint findings, transactions, connection poolers, lock-safe `NOT NULL`, seed data |
-| `references/custom-rules.md` | Writing a custom lint rule in the HCL rule language when no analyzer covers a check: predicates, operators, what each PostgreSQL object exposes, examples |
+| `references/migrations.md` | Locks and concurrent indexes, `PG*` lint findings, transactions, connection poolers, lock-safe `NOT NULL` and materialized view changes, seed data |
+| `references/custom-rules.md` | Writing a custom lint rule in the HCL rule language when no analyzer covers a check: predicates, operators, what each PostgreSQL object exposes, examples, and access rules over roles, memberships, grants, and row-level security |
 | `references/testing.md` | Testing every change: schema tests for functions, triggers, views, domains, and policies, migration tests with seeded rows, row-level security tests, template databases, pgTAP |
 
 ## Requires
@@ -73,7 +73,8 @@ Files section to `../atlas/references/<name>`.
    hand-written file that starts with `-- atlas:txmode none`. Never write `BEGIN` or `COMMIT` in a
    migration file: Atlas runs each file in a transaction unless it sets `txmode none`.
 7. Add `CHECK` constraints and foreign keys `NOT VALID`, then validate them in a separate transaction:
-   a `txmode none` file, or a later file. Use the lock-safe `NOT NULL` policy on large tables.
+   a `txmode none` file, or a later file. Use the lock-safe `NOT NULL` policy on large tables, and the
+   `lock_safe` materialized view policy for views that applications read.
 8. Apply migrations over a direct connection, never through a connection pooler in transaction mode,
    such as Supabase's transaction pooler (port 6543), Neon's `-pooler` endpoint, or PgBouncer in
    transaction mode. The advisory lock Atlas holds for the run is per session, and these poolers drop
@@ -102,6 +103,7 @@ Files section to `../atlas/references/<name>`.
 | A local PostgreSQL database to apply migrations to | `atlas tool docker --url "docker://postgres/17/myapp?search_path=public" --name my-db` prints its URL; `atlas tool docker kill --name my-db` stops it (`references/dev-database.md`) |
 | `cannot drop type ... because other objects depend on it`, or views and functions missing from a plan | Run `atlas whoami`: logged out, Atlas skips views and functions, including the ones that depend on the type (Rule 1) |
 | Which URL to give Atlas on Supabase, Neon, or behind PgBouncer | The direct connection, never the transaction-mode pooler (`references/migrations.md`, Connection Poolers) |
+| Which URL to give Atlas on Aurora PostgreSQL, Azure HorizonDB, or AlloyDB | The Aurora cluster endpoint, never the reader endpoint; `horizondb://` for HorizonDB; the Auth Proxy for AlloyDB (`references/dev-database.md`, Managed Providers) |
 | `pq: unsupported startup parameter: search_path` | The URL goes through PgBouncer; use the direct connection (`references/migrations.md`, Connection Poolers) |
 | `CREATE EXTENSION` is missing from the migration | The URLs are schema-scoped; extensions need database scope (`references/dev-database.md`) |
 | A plan drops the `public` schema | At database scope, the desired state covers every schema: declare `schema "public" {}`, or use schema-scoped URLs (`references/dev-database.md`) |
@@ -115,7 +117,13 @@ Files section to `../atlas/references/<name>`.
 | `unsafe use of new value` | Add the enum value and its first use in separate migration files (`references/objects.md`, Enums) |
 | `pq: type "geometry" does not exist` | Create the extension in the schema or the dev `baseline`; the PostGIS image alone does not install it (`references/dev-database.md`) |
 | Lint reports `PG101` or `PG103` on an index | Use the `concurrent_index` policy or `atlas:txmode none` (`references/migrations.md`) |
+| Changing the query of a materialized view blocks its readers for the rebuild | Set `lock_safe` in the `materialized` block of the `diff` policy (`references/migrations.md`, Lock-Safe Materialized Views) |
+| `cannot swap materialized view ... by the lock_safe policy: the plan runs without a transaction` | Plan the view change and the statements that cannot run in a transaction, such as a concurrent index, in separate migrations (`references/migrations.md`) |
+| `cannot swap materialized view ... by the lock_safe policy: materialized view ... depends on it` | Leave the view out of the `lock_safe` condition, or make the dependent view a regular view (`references/migrations.md`) |
+| Lint reports `PG115` | Set the directive of the file back to `-- atlas:txmode file` (`references/migrations.md`, Lock-Safe Materialized Views) |
 | A convention must hold on every table, such as row-level security or foreign-key indexes | Write a custom lint rule (`references/custom-rules.md`) |
+| Who can reach a superuser role, `BYPASSRLS`, or PII through memberships and grants, however many away, or holds two duties at once | A custom rule with a recursive predicate over `member_of`, and `permission` for grants; its message names the roles and the grant on the way (`references/custom-rules.md`, Access and Row-Level Security Rules) |
+| A change must not grant new privileges on a sensitive table, or tables with policies have row-level security off | A custom rule: compare the grants with `before`, or match tables that have a `policy` (`references/custom-rules.md`) |
 | A row-level security test passes whatever the policy says | The dev database connects as a superuser, which bypasses policies; test as a non-privileged role (`references/testing.md`) |
 | `pq: unexpected transaction status idle` | Remove `BEGIN`/`COMMIT` from the file: Atlas already runs it in a transaction (`references/migrations.md`) |
 | `ambiguous revision table` after changing the URL's scope | Set `--revisions-schema` to the schema that holds the existing table (`references/migrations.md`) |
@@ -131,6 +139,7 @@ Files section to `../atlas/references/<name>`.
 | `postgres: default_permission blocks are not supported in schema scope, remove search_path from the URLs` | Default privileges belong to the database: remove `search_path` from both `url` and `dev` |
 | A `default_permission` change is planned again on every run | The block grants to a superuser, a predefined `pg_*` role, or the owner itself. Atlas does not manage these, so delete the block |
 | A grant on a sequence turned a `bigserial` column into `bigint` | Expected: the sequence is now managed explicitly (`references/objects.md`) |
+| Convert T-SQL procedures and functions from SQL Server | Atlas does not translate them: rewrite one routine at a time, validate it, and test it against what the T-SQL routine returns (`atlas-mssql` Rule 13, https://atlasgo.io/guides/sql-server-to-postgresql#stored-procedures-and-functions) |
 
 ## Documentation
 
@@ -138,5 +147,6 @@ Files section to `../atlas/references/<name>`.
 - Dev database: https://atlasgo.io/concepts/dev-database
 - Security: https://atlasgo.io/guides/postgres/security-declarative,
   https://atlasgo.io/guides/postgres/security-default-privileges
-- Lock-safe changes: https://atlasgo.io/guides/lock-safe-not-null, https://atlasgo.io/lint/analyzers
+- Lock-safe changes: https://atlasgo.io/guides/lock-safe-not-null,
+  https://atlasgo.io/guides/lock-safe-materialized-views, https://atlasgo.io/lint/analyzers
 - Guides for each database: https://atlasgo.io/databases

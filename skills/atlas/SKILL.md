@@ -304,6 +304,13 @@ Tests are HCL cases (`test "schema" "<name>" { exec, catch, assert, ... }`) run 
 database. Write a test with every function, view, trigger, and data migration you add. Block syntax,
 env configuration, and the fix loop: `references/testing.md`.
 
+To test over production-like rows, seed a case with a `dataset`: rows generated from the schema, an
+RDS snapshot export, or CSV files. Add `--profile` to `atlas migrate test` or `atlas schema test` to
+measure the locks, rewrites, and space of each statement, and an `expect "profile"` block to fail the
+test when a statement breaks a bound. A `workload` block runs the application's traffic during a
+migration, and `expect "profile"` bounds on it fail the test when the migration blocks it. Datasets,
+profiling, and workloads are in preview: `references/testing.md`, Test Data and Profiling.
+
 ### 7. Applying Migrations
 
 ```bash
@@ -452,6 +459,15 @@ atlas migrate hash --env <name>               # Repair migration integrity after
   continue.
 - `'atlas login' is required for organization <org> as specified in atlas.hcl`: the project pins its
   org. Ask the user to run `atlas login` with an account in that org.
+- `This token is not allowed to perform this action, which requires a bot with full access.` or
+  `This token is not allowed to make changes.`: the bot token is Read-only or CLI only, and the command
+  needs Full access, such as `atlas schema push`. `requires a bot with read access`: the bot is CLI
+  only, and the command reads a registry repo. Ask an organization admin to raise the bot's access
+  level on its page in Atlas Cloud; it applies from the next request, with no new token
+  (https://atlasgo.io/cloud/bots#access-levels).
+- `config file "atlas.hcl" was not found`: the working directory has no `atlas.hcl`, or the file is
+  named differently. `Atlas.hcl` loads on macOS and Windows, which ignore case by default, and fails on
+  Linux. Rename it to `atlas.hcl`, or run from its directory.
 - Missing driver error: ensure `--url` or `--dev-url` is correctly specified.
 - `add`, `drop`, or `modify schema "<name>" is not allowed when migration plan is scoped to one schema`:
   the dev URL scope does not match the target. See Dev Database above.

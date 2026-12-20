@@ -121,6 +121,96 @@ env "prod" {
   `template attribute is supported only for postgres dev-databases`.
 - There is no `docker "redshift"` block.
 
+## The Verification Engine
+
+The Atlas Verification Engine takes the place of the dev database in memory, inside the Atlas process,
+with no cluster or credentials (https://atlasgo.io/guides/redshift/in-memory-verification-engine). It
+is part of the standard build and needs `atlas login`, like the Redshift driver. Plans, lint, and
+schema and migration tests run in it:
+
+```shell
+# When working on a single schema.
+--dev-url "redshift+memory:///dev?search_path=public"
+
+# When working on multiple schemas.
+--dev-url "redshift+memory:///dev"
+```
+
+```hcl
+env "local" {
+  src = "file://schema.hcl"
+  dev = "redshift+memory:///dev?search_path=public"
+  migration {
+    dir = "file://migrations"
+  }
+}
+```
+
+- The path names the database, and `search_path` optionally names the schema, as in a `redshift://`
+  URL. The dev URL takes the target's scope.
+- It fills in what Redshift fills in on a live dev database, so the plan matches: `LZO` encoding for
+  strings and `AZ64` for numbers declared without one, and `DISTSTYLE AUTO` and `SORTKEY AUTO` for
+  tables declared without a style.
+- Each command starts it empty, and nothing is left to clean up. To keep state between commands, add
+  `dir=<path>` to a `redshift+memory` target URL, such as
+  `--url "redshift+memory:///app?search_path=public&dir=.atlas/memory"`, and add the directory to
+  `.gitignore`.
+- `schema apply`, even with `--dry-run`, and `schema plan` still connect to the database in `--url`,
+  unless it is a `redshift+memory` URL too.
+- A statement it does not support fails with `atlas in-memory: unsupported statement: <statement>`, and
+  changes nothing. `CREATE EXTERNAL TABLE` fails this way. `CREATE EXTERNAL SCHEMA` is accepted, and its
+  source and IAM role are not checked.
+- It does not replicate Redshift, so a migration that passes in memory can still fail on Redshift.
+  Verify every migration on Redshift before production: set a live dev database as the dev URL of the
+  default branch's job that pushes the migration directory, make the deploy jobs wait for it, and apply
+  to a staging database before production. Pull request jobs keep the verification engine and need no
+  database credentials (https://atlasgo.io/guides/redshift/in-memory-verification-engine#best-practices).
+
+### In front of a live dev database
+
+Add `memory=true` to the `redshift://` URL of a live dev database. The Data API (`redshift+http://`)
+does not support it. Statements on the objects of the managed schemas stay in memory. Statements on
+objects only Redshift holds, such as users, groups, roles, datashares, and grants to them, run on
+Redshift, and so does `CREATE EXTERNAL TABLE`, as Redshift holds the external schema. The live dev
+database keeps the requirements of the dev database above. On a target URL, `memory=true` has no
+effect.
+
+In this mode, `CREATE EXTERNAL SCHEMA` fails unless a fallback selects it, as only Redshift can check its
+source and role. Set a fallback too for functions whose body is more than one `SELECT` expression,
+PL/pgSQL procedures beyond simple ones, `COPY`, and statements the verification engine does not
+support. Both fallback parameters require `memory=true`:
+
+| Parameter | Runs on the live dev database |
+|-----------|-------------------------------|
+| `fallback_unsupported_statements=true` | Every statement the verification engine does not run |
+| `fallback_match=<pattern>` | The ones that write only objects the pattern selects. Repeat it for more patterns. `staging` selects the schema and its objects, `staging.events_*` the objects whose names start with `events_`, and `staging[type=schema]` the schema alone. `schema` is the only type a pattern selects |
+
+In `atlas.hcl`, a `memory` block in a `dev` block adds `memory=true` and the fallback parameters to its
+URL, which must be a live `redshift://` URL:
+
+```hcl
+dev "redshift" "dev" {
+  url = getenv("REDSHIFT_DEV_URL")
+  memory {
+    fallback {
+      unsupported_statements = true
+    }
+  }
+}
+
+env "dev" {
+  src = "file://schema.hcl"
+  dev = dev.redshift.dev.url
+  migration {
+    dir = "file://migrations"
+  }
+}
+```
+
+`match = ["spectrum"]` in the `fallback` block selects the external schema `spectrum` instead: an
+unsupported statement in any other schema still fails, so nothing else reaches Redshift. A `baseline`
+in the same `dev` block runs in the verification engine at the start of each command.
+
 ## Connection URLs
 
 | Scheme | Transport | Use it when |
@@ -185,3 +275,10 @@ redshift+http://<secret-arn>@cluster(<cluster-id>)/<database>   # Provisioned, S
 | `execute statement: ...` | The Data API rejected the call: credentials, region, or IAM permissions | Fix the AWS identity Atlas runs with |
 | `query failed: ...` | Redshift rejected a statement sent through the Data API | Read the Redshift error after the prefix |
 | `invalid port ":..." after host` | A special character in the password breaks the URL | Percent-encode the password, or use `urlescape` |
+| `The redshift+memory driver is available only to Atlas Pro users` | No Atlas login | `atlas login`, or a bot token in CI |
+| `atlas in-memory: unsupported statement: <statement>` | The verification engine does not support the statement | Run in front of a live dev database with a fallback, or use a live dev database |
+| `unsupported statement, which the fallback of the dev database does not run on the live database` | With `memory=true`, no fallback parameter selects the statement | Add `fallback_unsupported_statements=true`, or `fallback_match` for its objects |
+| `the fallback parameters require memory=true` | A fallback parameter on a `redshift+memory` URL, or on a URL without `memory=true` | Add `memory=true` to the URL of a live dev database |
+| `fallback_match: pattern "<pattern>" selects type "<type>", which the in-memory dev database does not tell apart` | A pattern selects a type other than `schema` | Select the objects by name, such as `staging.events_*` |
+| `memory=true requires a redshift:// URL, as the Data API runs each statement in a session of its own` | `memory=true` on a `redshift+http://` URL | Use a `redshift://` URL for the dev database |
+| `memory block: url names an in-memory dev-database already, which runs in front of no live database` | The `url` of a `dev` block with a `memory` block is a `redshift+memory` URL | Remove the `memory` block, or set `url` to a live dev database |
