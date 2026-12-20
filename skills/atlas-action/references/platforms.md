@@ -15,6 +15,12 @@ which steps a platform lacks. Input names per platform: `references/actions.md`.
 there, or the `latest` tag does not move. The orb and the Azure task are published on their own schedule
 and lag the release; a step they lack runs as its CLI command in a script step.
 
+Snowflake needs the extended build of Atlas. The GitLab components, `atlas-orb/setup`, and the
+Bitbucket pipe have no input for it: install it in a script step with
+`curl -sSf https://atlasgo.sh | ATLAS_FLAVOR="snowflake" sh` and run the CLI commands. On Azure DevOps,
+add `ATLAS_FLAVOR="snowflake"` to the install step; the `AtlasAction` task runs that CLI
+(https://atlasgo.io/guides/snowflake/ci-cd#other-cicd-platforms).
+
 ## GitLab CI
 
 Components come from the CI/CD catalog project `arigaio/atlas`, one per step, named with dashes:

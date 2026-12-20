@@ -105,8 +105,9 @@ The operator runs in the cluster and authenticates with a bot token, not with a 
 session (https://atlasgo.io/cloud/bots). A user without an Atlas account starts a free trial with
 `atlas login`.
 
-1. In Atlas Cloud, as an admin, open the menu, then Settings > Bots > Create Bot. Copy the token: it is
-   shown once.
+1. In Atlas Cloud, as an admin, open the menu, then Settings > Bots > Create Bot. Leave Access at Full
+   access, the default: bots that deploy need it (https://atlasgo.io/cloud/bots#access-levels). Copy
+   the token: it is shown once.
 2. Ask the user to store it in a Secret in the resource's namespace:
 
    ```shell

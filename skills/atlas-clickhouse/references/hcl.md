@@ -248,6 +248,29 @@ function "plus_one" {
   optional `hash`, both as `sql()` expressions (https://atlasgo.io/guides/clickhouse/wasm).
 - A `named_collection` holds `item` blocks with `value` and an optional `overridable`. Pass secret values
   through input variables.
+- A `resource` lists what it schedules: `read_disks` and `write_disks` (disk names), `read_any_disk`,
+  `write_any_disk`, `master_thread`, `worker_thread`, `query`, and `memory_reservation`. A `workload`
+  takes `parent` and `setting` blocks with `value` and an optional `resource`, which applies the setting
+  to that resource only (`references/objects.md`, Resources and Workloads):
+
+  ```hcl
+  resource "io" {
+    read_disks  = ["default"] // READ DISK default
+    write_disks = ["s3"]      // WRITE DISK s3
+  }
+  workload "all" {
+    setting "max_io_requests" {
+      value    = 10
+      resource = resource.io // FOR io
+    }
+  }
+  workload "production" {
+    parent = workload.all // IN all
+    setting "weight" {
+      value = 3
+    }
+  }
+  ```
 
 ## Roles, Users, and Grants
 

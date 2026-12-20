@@ -10,8 +10,9 @@ https://atlasgo.io/hcl/databricks. The behavior behind each block is in `referen
 - Name Databricks schema files `*.dbx.hcl` and test files `*.test.hcl`, so editors apply the right
   schema (https://atlasgo.io/atlas-schema/hcl#file-naming-for-editor-support).
 - A schema file targets one database engine: HCL does not abstract the differences between engines.
-- The top-level blocks are `schema`, `table`, `view`, `materialized`, `function`, `procedure`, and
-  `permission`. There is no `index`, `trigger`, `sequence`, `role`, `user`, or `data` block.
+- The top-level blocks are `schema`, `table`, `view`, `materialized`, `streaming_table`, `function`,
+  `procedure`, and `permission`. There is no `index`, `trigger`, `sequence`, `role`, `user`, `tag`, or
+  `data` block. Tags are a `tags` attribute on the objects they label (Tags below).
 - At catalog scope, declare every schema the catalog keeps, `schema "default" {}` included
   (`references/dev-database.md`, Scope).
 
@@ -49,6 +50,7 @@ CREATE SCHEMA `retail_analytics` COMMENT 'curated retail data for the analytics 
   extra columns passed to it. The function takes the masked column first, then those columns, so it
   needs one argument more than `using_columns` lists. Atlas does not check the count; a mismatch
   fails when Databricks creates the table.
+- `tags` sets a column's tags, a map: `tags = { pii_type = "email" }` (Tags below).
 - There is no `renamed_from` on Databricks: it fails with
   `unknown attribute renamed_from in block of type column`. Renaming a column in the schema plans a
   drop and an add, so write renames by hand (`references/objects.md`, Renames).
@@ -90,6 +92,7 @@ Types are written in upper case, as Databricks spells them:
 | `partition { columns = [...] }` | `PARTITIONED BY (...)` |
 | `cluster { columns = [...] }` or `cluster { auto = true }` | `CLUSTER BY (...)` or `CLUSTER BY AUTO` |
 | `row_filter { function, columns }` | `WITH ROW FILTER fn ON (...)` |
+| `tags = { key = "value" }` | `ALTER TABLE ... SET TAGS ('key' = 'value')`, after the table is created |
 
 ```hcl
 table "orders" {
@@ -208,8 +211,8 @@ view "recent_orders" {
 
 - `as` is required. `schema_binding` takes `BINDING`, `COMPENSATION`, `TYPE_EVOLUTION`, or `EVOLUTION`.
 - `column` blocks are optional, and list the view's column aliases. Each needs a `type` and takes
-  `null` and `comment`; the type is not written into the DDL. A view column takes no `default` and no
-  `mask`, and a view takes no `primary_key` or `expect`: those fail with
+  `null`, `comment`, and `tags`; the type is not written into the DDL. A view column takes no `default`
+  and no `mask`, and a view takes no `primary_key` or `expect`: those fail with
   `unknown attribute default in block of type column`, `unknown block type mask in block of type column`,
   and `unknown block type primary_key in block of type view`.
 - SQL bodies can interpolate names, so a rename follows them: `FROM ${table.orders.name}`.
@@ -239,7 +242,8 @@ view "revenue_metrics" {
 }
 ```
 
-- Its columns come from the YAML, and Atlas does not inspect or compare them.
+- Its columns come from the YAML, and Atlas does not inspect or compare them, or their tags.
+- `tags` labels the metric view itself.
 - A top-level `comment` key in the YAML is the view's comment, the same as the `comment` attribute.
 
 ## Materialized Views
@@ -307,13 +311,94 @@ SCHEDULE REFRESH CRON '0 0 2 * * ?' AT TIME ZONE 'Europe/Amsterdam'
 WITH ROW FILTER `retail_analytics`.`filter_by_region` ON (`region`) AS SELECT region, placed_on AS revenue_day, CAST(SUM(total_amount) AS DECIMAL(18,2)) AS revenue FROM retail_analytics.orders GROUP BY region, placed_on;
 ```
 
-- Columns are full definitions: `type`, `null`, `comment`, and `mask`, but no `default`.
+- Columns are full definitions: `type`, `null`, `comment`, `mask`, and `tags`, but no `default`.
 - `expect` blocks need a name and `expr`; `on_violation` takes `DROP_ROW` or `FAIL_UPDATE`.
 - `partition` and `cluster` are mutually exclusive. `provider`, `properties`, `collation`, `primary_key`,
-  `foreign_key`, and `row_filter` work as on a table.
+  `foreign_key`, `row_filter`, and `tags` work as on a table.
 - `refresh` takes one of `every = "1 DAY"`, `cron = "0 0 8 * * ?"` with an optional
   `time_zone = "America/Los_Angeles"`, or `on_update = true` with an optional `at_most = "1 HOUR"`.
   `on_update = false` fails: omit the block instead.
+
+## Streaming Tables
+
+A streaming table is filled by a streaming query and refreshed by a pipeline Databricks provisions for
+it. From the tested example of the Databricks streaming tables changelog
+(https://atlasgo.io/changelog/databricks-streaming-tables), where `raw_orders` is a table:
+
+```hcl
+streaming_table "orders_stream" {
+  schema  = schema.default
+  comment = "Orders ingested from raw_orders"
+  properties = {
+    "delta.appendOnly" = "true"
+  }
+  column "order_id" {
+    null    = false
+    type    = BIGINT
+    comment = "The order key"
+  }
+  column "customer_email" {
+    null = true
+    type = STRING
+  }
+  column "region" {
+    null = true
+    type = STRING
+  }
+  column "amount" {
+    null = true
+    type = DECIMAL(10,2)
+  }
+  column "ordered_at" {
+    null = true
+    type = TIMESTAMP
+  }
+  primary_key "orders_stream_pk" {
+    columns = [column.order_id]
+  }
+  cluster {
+    columns = [column.region]
+  }
+  expect "positive_amount" {
+    expr         = "amount > 0"
+    on_violation = DROP_ROW
+  }
+  expect "has_order_date" {
+    expr = "ordered_at IS NOT NULL"
+  }
+  refresh {
+    every = "1 HOUR"
+  }
+  as = "SELECT order_id, customer_email, region, amount, ordered_at FROM STREAM(raw_orders)"
+}
+```
+
+```sql
+CREATE STREAMING TABLE IF NOT EXISTS `default`.`orders_stream` (
+  `order_id` BIGINT NOT NULL COMMENT 'The order key',
+  `customer_email` STRING,
+  `region` STRING,
+  `amount` DECIMAL(10,2),
+  `ordered_at` TIMESTAMP,
+  CONSTRAINT `positive_amount` EXPECT (amount > 0) ON VIOLATION DROP ROW,
+  CONSTRAINT `has_order_date` EXPECT (ordered_at IS NOT NULL),
+  CONSTRAINT `orders_stream_pk` PRIMARY KEY (`order_id`)
+)
+CLUSTER BY (`region`)
+COMMENT 'Orders ingested from raw_orders'
+TBLPROPERTIES ('delta.appendOnly' = 'true')
+SCHEDULE REFRESH EVERY 1 HOUR AS SELECT order_id, customer_email, region, amount, ordered_at FROM STREAM(raw_orders);
+```
+
+- `schema` and `as` are required. The query reads its source with `STREAM(...)`.
+- The block takes `comment`, `properties`, `tags`, and `depends_on`, and the blocks `column`,
+  `primary_key`, `foreign_key`, `expect`, `cluster` or `partition`, `refresh`, and `row_filter`. It has
+  no `provider` or `collation`.
+- Columns are full definitions and can also take a default or an identity, but not both.
+- `expect`, `cluster`, `partition`, and `refresh` take the same attributes as on a materialized view
+  (above).
+- With `mode { permissions = true }`, `permission` blocks grant on a streaming table through
+  `for = streaming_table.<name>`, written as `GRANT ... ON TABLE` (`references/security.md`).
 
 ## Functions
 
@@ -421,6 +506,45 @@ GRANT DELETE, INSERT, MODIFY, READ METADATA, SELECT, UPDATE ON TABLE `retail_ana
 
 `to` takes a principal's name, such as a group, or a service principal's application ID, as here.
 `READ_METADATA` is written as `READ METADATA`, and the privileges are sorted.
+
+## Tags
+
+`tags` is a map of key/value pairs on `schema`, `table`, `view`, `materialized`, and `streaming_table`
+blocks, and on the `column` blocks of tables, views, materialized views, and streaming tables. There
+is no `tag` block. From the tested example of the Databricks tags changelog
+(https://atlasgo.io/changelog/databricks-tags):
+
+```hcl
+table "customers" {
+  schema = schema.sales
+  column "customer_id" {
+    null = false
+    type = BIGINT
+  }
+  column "email" {
+    null = true
+    type = STRING
+    tags = {
+      pii_type = "email"
+    }
+  }
+  tags = {
+    data_classification = "confidential"
+  }
+}
+```
+
+Atlas sets the tags right after it creates the table:
+
+```sql
+ALTER TABLE `sales`.`customers` SET TAGS ('data_classification' = 'confidential');
+ALTER TABLE `sales`.`customers` ALTER COLUMN `email` SET TAGS ('pii_type' = 'email');
+```
+
+- The `tags` map is the object's full set of tags: `atlas schema apply` unsets any other tag on it,
+  including tags set outside Atlas.
+- A key that contains a dot, such as a `system.*` or `class.*` tag, cannot be declared.
+- How Atlas changes and removes tags, and the tags it does not manage: `references/objects.md`, Tags.
 
 ## Seed Data
 

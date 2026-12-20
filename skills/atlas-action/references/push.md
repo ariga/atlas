@@ -89,7 +89,9 @@ Registry URLs for the steps that read it:
 Pushes the desired schema, tagged the same way (`latest` and the commit SHA, or `tag`). `schema-name`
 names the repo, or the env's `schema { repo { name } }` does. `version` and `description` label the
 version. Outputs: `link`, `slug`, `url`. In the declarative pipeline it runs on merge after
-`schema/plan/approve` (`references/declarative.md`).
+`schema/plan/approve` (`references/declarative.md`). With `url` in the env's `repo` block, the repo
+lives in your own storage instead of Atlas Cloud
+(https://atlasgo.io/cloud/features/registry#storing-schemas-outside-atlas-cloud).
 
 ## `script/push`
 
@@ -97,3 +99,9 @@ Pushes Data Scripts (`files`, or the env's `script { src }`) to a script repo na
 Outputs: `name`, `files` (how many), `link`. Production runs then read the scripts from the registry
 (`files: atlas://my-scripts`) instead of the checkout (`references/scripts.md`). A warning
 `failed to back up the scripts to ...` is about an optional replica and does not fail the push.
+
+From Atlas v1.4.3, `url` in the env's script `repo` block keeps the repo in an OCI registry
+(`oci://`) or Amazon ECR (`ecr://`): the push goes there instead of Atlas Cloud, and `link` is empty.
+The run steps read `atlas://` from that registry only when `env` names the same env. Push only from
+the default branch, since production runs what the registry holds. For ECR, each job needs the AWS
+sign-in from `references/setup.md`. Setup: https://atlasgo.io/scripts/outside-atlas-cloud.

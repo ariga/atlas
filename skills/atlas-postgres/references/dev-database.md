@@ -237,6 +237,11 @@ Provider admin roles and their grants are covered in `references/security.md`.
   }
   ```
 
+- Aurora PostgreSQL: the same `aws_rds_token` data source as RDS, with `endpoint` set to the cluster
+  endpoint, which routes to the writer. The reader endpoint (`cluster-ro-`) accepts only read-only
+  connections, so Atlas cannot apply through it. In the IAM policy, the `rds-db:connect` resource ARN
+  uses the cluster resource ID, which starts with `cluster-`
+  (https://atlasgo.io/guides/sql-server-to-postgresql?tab=aurora#managed-postgresql).
 - Cloud SQL: the `gcp_cloudsql_token` data source signs in with IAM; use `sslmode=require`
   (https://atlasgo.io/atlas-schema/projects#data-source-gcp_cloudsql_token). Grants to the `postgres`
   admin need a dev database where `postgres` is an ordinary role (`references/security.md`).
@@ -286,6 +291,14 @@ Provider admin roles and their grants are covered in `references/security.md`.
   `references/migrations.md`).
 - Azure Database for PostgreSQL: use `sslmode=require`, allow extensions in the `azure.extensions`
   server parameter, and give the user as `user@server-name` where the server requires it.
+- Azure HorizonDB: Atlas connects with its own driver,
+  `horizondb://<user>:<password>@<host>:5432/<database>?sslmode=require`, which needs a login: ask the
+  user to run `atlas login`, which starts a free trial. Before Atlas can create an extension, such as
+  `vector` or `uuid-ossp`, add it to the `azure.extensions` parameter. The dev image runs the server's
+  PostgreSQL version and extension versions: `docker://postgres/17/dev`, or `docker://pgvector/pg17/dev`
+  for `vector` (https://atlasgo.io/guides/horizondb/automatic-migrations#dev-database).
+- AlloyDB: connect through the AlloyDB Auth Proxy, which accepts standard PostgreSQL connections. The
+  admin is `alloydbsuperuser`, not a superuser (`references/security.md`).
 - Databricks Lakebase: use the `atlas-lakebase` skill, which holds only what is specific to Lakebase
   (https://atlasgo.io/guides/postgres/databricks-lakebase).
 

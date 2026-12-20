@@ -25,7 +25,7 @@ This skill is `SKILL.md` plus fourteen reference files under `references/`, each
 | `references/actions.md` | Each step's inputs, defaults, and outputs, and their names on each platform |
 | `references/lint.md` | `migrate/lint` (which files are new, comments, failures) and `schema/lint` |
 | `references/diff.md` | Failing a pull request on a missing migration, and `migrate/diff` and `migrate/hash`, the steps that commit to the branch |
-| `references/rebase.md` | `migrate/autorebase`, `atlas.sum` conflicts, out-of-order migrations, `exec-order` |
+| `references/rebase.md` | `migrate/autorebase`, `atlas.sum` conflicts, stacked pull requests, out-of-order migrations, `exec-order` |
 | `references/push.md` | `migrate/push`, `schema/push`, `script/push`, `create-repo`, registry URLs and tags |
 | `references/apply.md` | `migrate/apply` (deploy env checks, baseline, several targets, promotion), `migrate/down`, `migrate/set` |
 | `references/declarative.md` | `schema/plan`, `schema/plan/approve`, `schema/apply`, ad-hoc approval |
@@ -157,6 +157,7 @@ for the project's engine, such as `atlas-postgres` or `atlas-mysql`, and for Kub
 
 | Question | Answer |
 |----------|--------|
+| `sql/sqlclient: unknown driver "snowflake"` | Set `flavor: snowflake` on `ariga/setup-atlas` in every job (`references/troubleshooting.md`) |
 | `atlasaction: missing required parameter dir-name` | Add `dir-name: <repo slug>` to `migrate/lint`, even when the env names the repo |
 | `slug must be lowercase alphanumeric and may contain /.-_` | `dir-name` holds `atlas://` or a display name: pass the slug alone, the part of the repo URL after `atlas://` |
 | Lint fails on old files in every pull request | The registry repo has no pushed version, so every file is new: push on merge (`references/lint.md`) |
@@ -172,9 +173,13 @@ for the project's engine, such as `atlas-postgres` or `atlas-mysql`, and for Kub
 | `The specified Atlas version does not exist or is no longer supported.` | The pinned CLI version was retired: move `version` to a current release |
 | `command requires 'atlas login'` | `cloud-token` is missing or empty in this job: fork pull requests and protected variables get no secrets |
 | Which secrets go in which job? | One bot token, a repository secret, in every job. Database URLs only in deploy and scheduled jobs, from environments only the default branch can use; a read-only user's for drift, scan, and monitoring (`references/setup.md`) |
-| A merge job cannot push or approve after protected flows were turned on | Give the bot the Writer role on the repo (https://atlasgo.io/cloud/roles-and-permissions) |
+| `<bot> does not have write access to <repo> directory`, or a merge job cannot push or approve after protected flows were turned on | Give the bot the Writer role on the repo (https://atlasgo.io/cloud/roles-and-permissions) |
+| `This token is not allowed to perform this action, which requires a bot with full access.` or `This token is not allowed to make changes.` | The bot is Read-only or CLI only: an organization admin sets it to Full access on its page in Atlas Cloud, and the token keeps working (https://atlasgo.io/cloud/bots#access-levels) |
+| `This token is not allowed to perform this action, which requires a bot with read access.` | The bot is CLI only and the step reads a registry repo: an organization admin sets it to Full access (https://atlasgo.io/cloud/bots#access-levels) |
 | The commit from `migrate/diff`, `migrate/hash`, or `migrate/autorebase` did not trigger lint | Check out with a PAT |
 | `atlas.sum` conflict between branches | `migrate/autorebase` on push to feature branches, then lint (`references/rebase.md`) |
+| `atlas.sum` conflicts in a GitHub stack of pull requests | `migrate/autorebase` with `stack: true` on push to every branch (`references/rebase.md`) |
+| `stack #<n>: ... conflicts with <base> in <file>. Nothing was pushed.` | Restack locally: `gh stack rebase`, resolve the file, then `gh stack push` (`references/rebase.md`) |
 | `checksum mismatch` in CI only | Line endings: `* text=auto eol=lf` in `.gitattributes`, renormalize, rehash |
 | `migration file ... was added out of order` | Rebase the branch's files; `exec-order` only for environments that need it (`references/rebase.md`) |
 | `missing scheme for dir url` or `"<path>" is not a dir` from `migrate/apply` | `dir` takes a migration directory URL with its scheme (`file://migrations`, `atlas://app`); a schema file deploys with `schema/apply` |
@@ -185,7 +190,7 @@ for the project's engine, such as `atlas-postgres` or `atlas-mysql`, and for Kub
 | `the action should be run in a branch context` | `schema/plan/approve` runs on push to the default branch, not on pull requests |
 | `found multiple schema plans, please approve or delete the existing plans` | Delete stale pending plans in Atlas Cloud, or pass `plan` |
 | `The plan "From" hash does not match the current state hash` | Plan, approve, and apply must read the same state; re-plan |
-| `plan approval pending, review here: <url>` | The user approves in Atlas Cloud and reruns, or the step sets `wait-timeout` |
+| `plan approval pending, review here: <url>` | The user approves in Atlas Cloud, or with `atlas schema plan approve --url` for a custom registry, and reruns; or the step sets `wait-timeout` |
 | `auto-approve is not allowed when a lint policy is set to "<policy>"` | The env sets `lint { review }`, which decides the approval: remove `auto-approve: true` (`references/declarative.md`) |
 | `exec: "docker": executable file not found in $PATH` | No Docker where the step runs: use a service container dev database |
 | `role "..." already exists` on a later step | A shared service-container dev database keeps roles: separate the steps |
@@ -212,4 +217,5 @@ for the project's engine, such as `atlas-postgres` or `atlas-mysql`, and for Kub
 - Pre-approval and ad-hoc approval: https://atlasgo.io/integrations/github-actions/pre-approval,
   https://atlasgo.io/integrations/github-actions/ad-hoc-approval
 - Modern database CI/CD: https://atlasgo.io/guides/modern-database-ci-cd
+- Snowflake CI/CD, with dev databases on the account: https://atlasgo.io/guides/snowflake/ci-cd
 - Bot tokens: https://atlasgo.io/cloud/bots

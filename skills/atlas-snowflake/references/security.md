@@ -139,8 +139,9 @@ permission {
   `managed_access = true`, and the apply fails with
   `003510 (23001): SQL execution error: Specification of grant option is not supported in a managed access schema`.
 - `for` takes `DATABASE`, `schema.X`, `table.X`, `view.X`, `dynamic_table.X`, `interactive_table.X`,
-  `hybrid_table.X`, `external_table.X`, and `iceberg_table.X`. Grants on typed tables are planned
-  `ON TABLE`.
+  `hybrid_table.X`, `external_table.X`, `iceberg_table.X`, and `data_metric_function.X`. Grants on typed
+  tables are planned `ON TABLE`, and grants on data metric functions `ON FUNCTION` with the argument
+  types.
 - A grant on the database that the file does not declare is planned as a `REVOKE`. Database roles
   receive `USAGE` on their database when created, so Atlas neither inspects nor plans that one.
 - Ownership is not modeled: `OWNERSHIP` grants are not inspected, and objects belong to the role that
@@ -148,7 +149,8 @@ permission {
 - Atlas grants on the objects that exist. Future grants (`GRANT ... ON FUTURE TABLES`) are not inspected
   and not planned. For objects another tool creates later, such as dbt models, grant on the schema
   (`CREATE TABLE`, `CREATE VIEW`) and let that tool grant on its own objects.
-- Grants are not modeled on functions, procedures, sequences, stages, tasks, warehouses, or columns.
+- Grants are not modeled on functions other than data metric functions, or on procedures, sequences,
+  stages, tasks, warehouses, or columns.
   Run those once outside Atlas, for example `GRANT USAGE ON WAREHOUSE ETL_WH TO ROLE DBT_RUNNER`.
 - A view change is `CREATE OR REPLACE VIEW`, which drops the view's grants. With `permissions = true`,
   Atlas grants the declared ones again in the same plan. Without it, grants made outside Atlas are lost

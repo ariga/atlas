@@ -96,7 +96,9 @@ Atlas leaves these changes out of the plan, without an error or a warning:
 
 The rest of the plan still runs. A diff that holds only skipped changes reports
 `The migration directory is synced with the desired state, no changes to be made`, or
-`Schema is synced, no changes to be made`. After every diff, check each edit against the plan. When one
+`Schema is synced, no changes to be made`. In a declarative pipeline, `schema/plan` on a pull request
+whose only change is skipped passes with no comment and stores no plan, so the change never deploys.
+After every diff, check each edit against the plan. When one
 is missing, tell the user, and either write the migration by hand with `atlas migrate new`, or ask the
 user to run the command in a terminal and choose the recreate. Choosing `Abort` fails with the reason,
 such as `Enum conversion changes value for column "status"`.
@@ -153,7 +155,7 @@ The env's `diff` block shapes every plan (https://atlasgo.io/versioned/diff):
 - `skip` leaves change kinds out of the plan: `drop_schema`, `drop_table`, `drop_column`, `drop_index`,
   `drop_view`, `modify_view` (views and materialized views), `drop_func`, `add_func`, `modify_func`,
   `drop_user`, `drop_role`, and the other generic kinds. It has no option for dictionaries, named
-  collections, row policies, settings profiles, or WASM modules.
+  collections, row policies, settings profiles, WASM modules, resources, or workloads.
 - `add_table`, `add_column`, and `add_index` take `if_not_exists = true`, and `drop_table` takes
   `if_exists = true`. `drop_table.cascade` and `materialized.with_no_data` have no effect on ClickHouse.
 - The `diff "clickhouse"` block adds a `cluster` policy and `session_settings` policies:
@@ -229,8 +231,9 @@ env "prod" {
 
 - Every DDL statement, `GRANT`, `REVOKE`, `ALTER USER`, and `ALTER ROLE` carries
   ``ON CLUSTER `{cluster}```. Exceptions: databases with the `Replicated` engine, `CREATE` and `DROP` of
-  users and roles in the `replicated` storage, and UDFs when both URLs set
-  `has_user_defined_zookeeper_path=true`.
+  users and roles in the `replicated` storage, UDFs when both URLs set
+  `has_user_defined_zookeeper_path=true`, and resources and workloads when both URLs set
+  `has_workload_zookeeper_path=true`.
 - `DROP` statements carry `SYNC`, and `ALTER TABLE` statements carry `SETTINGS alter_sync = 2`, so each
   waits for every replica.
 - Write the engine of each table yourself, such as `sql("ReplicatedMergeTree")` or

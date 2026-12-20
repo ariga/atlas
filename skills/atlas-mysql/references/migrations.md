@@ -89,10 +89,62 @@ version for some checks, so run the dev database on the target's version
 - Atlas adds no `ALGORITHM=` or `LOCK=` clause to the statements it plans; MySQL picks the algorithm.
   To make sure a change never copies the table, write the statement by hand in a migration file with
   `ALGORITHM=INSTANT`, or `ALGORITHM=INPLACE, LOCK=NONE`: MySQL then fails instead of copying.
-- A change that only works as a copy, on a table too large to lock, needs an online schema change tool
-  such as gh-ost or pt-online-schema-change, run outside Atlas. Keep the change in its migration file,
-  and once the tool finishes, record the file as applied with `atlas migrate set <version>`, which
-  updates the revisions table without running SQL.
+- A change that only works as a copy, on a table too large to lock, runs online with pt-osc or gh-ost
+  from Atlas (v1.4.5+, Atlas Pro: `atlas login`). Define an `executor "pt-osc"` or
+  `executor "gh-ost"` block in `atlas.hcl`, list it in the env's `migration { executors = [...] }`,
+  and route the changes with `diff "mysql" { executor "<name>" { condition = self.blocking } }`.
+  `atlas migrate diff` and `atlas schema apply` then mark those statements with
+  `-- atlas:executor <name>`, and the apply commands run them with the tool
+  (https://atlasgo.io/guides/mysql/online-schema-changes).
+
+## Online Schema Changes
+
+- The env that deploys must list the executor in `executors`. An env without it runs the marked
+  statements as plain SQL, which blocks the table, with no error. Check with
+  `atlas migrate apply --env <name> --dry-run`: each statement the tool runs prints
+  `-- runs with executor "<name>"` under it.
+- The tool must be installed where Atlas runs: pt-online-schema-change 3.7.1 or later, or a gh-ost
+  1.1.10 or 1.1.11 release. gh-ost runs on MySQL only; pt-osc also on MariaDB. The job history of
+  pt-osc, on by default on MySQL when Atlas runs on Linux, needs the Perl module `JSON`
+  (`libjson-perl` or `perl-JSON`): install it, or set `history = false`.
+- Tune the copy with attributes of the executor: `max_load`, `critical_load`, and `max_lag` in both
+  tools, `chunk_size` in gh-ost, and `chunk_time` in pt-osc. Flags with no attribute go in `args`, and
+  the `args` of gh-ost cannot repeat a flag that an attribute sets. gh-ost's `max_lag` needs
+  `throttle_control_replicas`: without it, gh-ost measures the lag only on the server of the URL,
+  where there is none (https://atlasgo.io/guides/mysql/online-schema-changes#tuning-the-copy).
+- A file with a marked statement keeps `-- atlas:txmode none` (followed by a blank line). Without it,
+  `migrate apply` refuses the file. The file runs outside a transaction: a failed statement leaves the
+  ones before it applied, and the next run starts from the one that failed.
+- pt-osc fills its copy with `INSERT IGNORE`: narrowing a column truncates values with only a warning,
+  and a change that makes two rows equal under a unique key (such as a case-insensitive collation)
+  keeps only one of them. Both tools leave a stored generated column converted to a regular one at its
+  default. Before such a change, check that the values of each unique key stay distinct, or keep the
+  values by running the statement without the executor.
+- Lint with the env that deploys (`atlas migrate lint --env <name>`): lint reads the executors from it,
+  skips the table copy warnings of statements a tool runs, and reports statements a tool would run
+  unsafely. Lint does not connect to the env's `url`, so a pull request job needs no database
+  credentials. These are errors by default; `lint { osc { error = false } }` reports them as warnings.
+- The URL cannot carry TLS settings or session parameters such as `charset`: Atlas refuses the
+  executor's statements on such a URL.
+- An interrupted pt-osc job in `atlas migrate apply` resumes in the next run if it copied a chunk.
+  Otherwise Atlas drops what a failed or canceled job leaves, or the next run stops and names it:
+  - `pt_osc_*` triggers and a `_<table>_new` table: wait for any running job, then drop them and run
+    again.
+  - Triggers on `_<table>_old`: the swap completed. Check that the table has the change, drop
+    `_<table>_old`, run the rest of the file by hand, and record the version with
+    `atlas migrate set`. Do not run the statement again.
+  - A `_<table>_del` table: gh-ost refuses the table until it is dropped.
+- The errors of failed and interrupted jobs, and the recovery for each:
+  https://atlasgo.io/guides/mysql/online-schema-changes/troubleshooting.
+- Exclude `atlas_ptosc_history` along with `atlas_schema_revisions` from drift checks
+  (`--exclude atlas_ptosc_history --exclude atlas_schema_revisions`).
+- The tools cannot run some statements on a copy (renaming a column or the table, dropping the primary
+  key, adding a primary or unique key, dropping a foreign key or a check); Atlas refuses them before
+  the file runs. pt-osc needs `foreign_keys` set on a table that other tables reference, and gh-ost
+  does not run on tables with foreign keys. `atlas migrate down` runs without an executor.
+- The tools rename the foreign keys and checks of the copy, so a later statement that names one by its
+  old name fails. With `atlas schema apply`, a renamed check is renamed back by a plain `ALTER TABLE`
+  that copies the table, and a foreign key that pt-osc renamed makes every later apply fail.
 
 ## Transactions
 

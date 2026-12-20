@@ -228,6 +228,39 @@ rule "migrate" "disallow-add-table-with-null-columns" {
   (https://atlasgo.io/hcl/rule#predicate.table).
 - `assert` takes a `predicate`, `vars` for the predicate's variables, and a `message`. A check over child
   objects, such as `any { column { ... } }`, goes in a predicate, never directly in `assert`.
+- `match` and `assert` can take a `condition` instead of a `predicate`, an HCL expression such as
+  `self.comment != null`. A predicate's body and its `and`, `or`, and `not` blocks take one too.
+  `call(predicate.<type>.<name>, self)` evaluates a predicate inside a `condition`, and a third
+  argument sets its variables:
+  `call(predicate.user.holds, self, { grantees = fact.schema.payment_writers })`.
+- The child block of `any`, `all`, and `count` takes a `condition` or a `predicate`, and nothing else:
+  a block next to them, such as `ref_table { ... }` in `any { foreign_key { ... } }`, is not
+  evaluated. Write the check in the condition with `self` fields and `call()`, or name a predicate.
+- A block whose object is missing, such as `primary_key` on a table without one, runs its condition
+  with `self` set to `null`.
+- `self.on_delete` and `self.on_update` hold the actions of a foreign key, and an action that is not
+  set reads `NO ACTION`. One condition follows the cascades of a delete:
+  `condition = self.on_delete == "CASCADE" && call(predicate.table.deleted_with_users, self.ref_table)`.
+- A predicate can call itself, directly or through other predicates, to follow foreign keys
+  (`ref_table`), role memberships (`member_of`, `membership`), grants (`permission`), or dependencies
+  (`depends_on`, `dependent`) to any depth. A call that comes back to a running call of the same
+  predicate, object, and variables is a loop, and is false, so recursion finishes on schemas with
+  cycles. Don't track visited objects in a variable: a variable that changes on every call never
+  repeats a call.
+- A `fact "schema" "<name>"` block collects a value from every object it matches, once per run. Its
+  `type` is a list, a set, or a map of lists or sets, and `key` groups a map. Rules, predicates, and
+  other facts read it as `fact.schema.<name>`. Rules read it on the schema before the change as
+  `before.schema.<name>`: `migrate lint` and `schema plan` set that schema, and `schema lint` has
+  none. A fact cannot read `before`, and `rule "migrate"` blocks cannot read facts.
+- `atlas schema lint --format '{{ json .Facts }}'` prints what each fact collected, keyed by the name
+  of the `rule "hcl"` block that loads its file, then by type and name. Use it to check a fact before
+  a rule reads it.
+- `${path}` in a `message` prints the chain of objects that explains the violation, such as
+  `foreign key "tasks_project" -> table "projects"`. The JSON output carries it as `Path`.
+- `role` and `user` take a `permission` block, the permissions granted to them. A `permission`
+  predicate takes `schema`, `table`, `view`, `column`, `function`, and `procedure` blocks for the
+  object it is granted on, and each is false on a grant on another kind. In a condition, a grant on a
+  column of a view reads the view as `self.column.view`, not `self.column.table`.
 
 Two common policies, a primary key on every table and a required column:
 
@@ -271,9 +304,110 @@ rule "schema" "id-column-required" {
 }
 ```
 
+A recursive rule: every table that reaches `tenants` through foreign keys, however many away, has a
+`tenant_id` column, and the message names the foreign keys that put it there:
+
+```hcl
+predicate "table" "under_tenants" {
+  or {
+    name {
+      eq = "tenants"
+    }
+    any {
+      foreign_key {
+        predicate = predicate.foreign_key.to_tenants
+      }
+    }
+  }
+}
+
+predicate "foreign_key" "to_tenants" {
+  ref_table {
+    predicate = predicate.table.under_tenants
+  }
+}
+
+predicate "table" "has_tenant_id" {
+  any {
+    column {
+      condition = self.name == "tenant_id"
+    }
+  }
+}
+
+rule "schema" "tenant-id" {
+  description = "Tables under tenants carry tenant_id"
+  table {
+    match {
+      condition = self.name != "tenants" && call(predicate.table.under_tenants, self)
+    }
+    assert {
+      predicate = predicate.table.has_tenant_id
+      message   = "table \"${self.name}\" reaches tenants through ${path}, but has no tenant_id column"
+    }
+  }
+}
+```
+
 Wire the file in with `lint { rule "hcl" "<name>" { src = ["schema.rule.hcl"] } }`, globally or per
 env, then run `migrate lint` or `schema lint`. Examples for columns, foreign keys, functions, audit
-tables, RLS, security invoker views, roles, and permissions: https://atlasgo.io/lint/rules.
+tables, RLS, security invoker views, roles, and permissions: https://atlasgo.io/lint/rules. Recursion,
+facts, and the schema before the change: https://atlasgo.io/lint/rules#recursive-predicates.
+
+### Rule Patterns
+
+Turn a stated convention into a rule with the pattern that matches it, and adapt the closest example
+at https://atlasgo.io/lint/rules#examples:
+
+| Convention | Pattern |
+|------------|---------|
+| Objects agree across the schema, such as one type per column name | A `map(set(string))` fact with `key` and `value`, and an `assert` on each object that reads `fact.schema.<name>[key]` |
+| A property of the whole schema, such as no duplicate indexes or only listed superusers | A fact, and one `schema { assert { condition = ... } }` over it with `alltrue`, `setsubtract`, or a `for` expression |
+| A new convention that existing objects break | A ratchet: `match` only the objects that are not in `before.schema.<name>`, so legacy objects pass and new violations fail |
+| A change must not grant more, such as new privileges on a sensitive table | `setsubtract(fact.schema.<name>, before.schema.<name>)` in a `schema` assertion |
+| Reachability: tables under a root table, views on a deprecated table, users that reach a role | A recursive predicate over `ref_table`, `depends_on`, or `member_of`, with `${path}` in the message |
+| Who can read or write an object, through memberships and grants | A recursive `role` and `user` predicate over `permission`, with a kind block such as `table`, and over `member_of` |
+| One recursive predicate with several targets, such as separation of duties | A predicate `variable`, set with `vars` or with the third argument of `call()` |
+
+The ratchet, for a schema where some tables already have no primary key:
+
+```hcl
+fact "schema" "tables_without_pk" {
+  description = "The tables that have no primary key"
+  type        = set(string)
+  table {
+    match {
+      condition = self.primary_key == null
+    }
+    value = self.name
+  }
+}
+
+rule "schema" "pk-ratchet" {
+  description = "Tables without a primary key do not grow in number"
+  table {
+    match {
+      condition = !contains(before.schema.tables_without_pk, self.name)
+    }
+    assert {
+      condition = self.primary_key != null
+      message   = "table \"${self.name}\" has no primary key, and it had one or did not exist before"
+    }
+  }
+}
+```
+
+- To test that an object has any child of a kind, use a condition that every child meets:
+  `any { foreign_key { condition = self.ref_table != null } }`, or
+  `any { policy { condition = self.name != "" } }`.
+- A missing object is `null` (`self.primary_key == null`), and a boolean field reads directly
+  (`match { condition = self.superuser }`).
+- Conditions and messages take HCL functions such as `length`, `contains`, `setsubtract`, `alltrue`,
+  `join`, and `try`, and `for` expressions.
+- Check a new rule before reporting it done: run `atlas schema lint --env <name>`, and confirm it
+  reports exactly the objects that break the rule. A rule that reads `before` reports nothing in
+  `schema lint`: check it with `atlas migrate lint` on a migration that introduces a violation.
+- When a ratchet lets existing objects stay as they are, name them to the user.
 
 ## Agent Workflow: Lint Failed
 
@@ -288,6 +422,8 @@ tables, RLS, security invoker views, roles, and permissions: https://atlasgo.io/
    - Concurrent index (`PG101`-`PG109`): use `CREATE INDEX CONCURRENTLY` and add
      `-- atlas:txmode none` at the top of the file.
    - Naming (`NM*`) and custom rules: rename to match the policy.
+   - A custom rule message with a chain (`through foreign key "x" -> table "y"`) names the edges that
+     put the object in the rule's scope. Fix the object, or the edge if it is the mistake.
 3. Fix the migration file (unapplied only), then `atlas migrate hash --env <name>` and re-lint.
 4. If the change is applied already, write a new corrective migration instead.
 5. Use `-- atlas:nolint <code>` only with the user's approval, and say so in the summary.
@@ -302,6 +438,13 @@ tables, RLS, security invoker views, roles, and permissions: https://atlasgo.io/
 | Custom rule fails to parse | Check the `.rule.hcl` extension, the `predicate.<type>.<name>` reference, and that `description` is set |
 | `either condition or predicate must be set in primary_key block` | `primary_key` takes `condition = self != null`, not `ne = null` (Custom Rules) |
 | `missing required attribute predicate` in an `assert` block | Move the `any` or `all` check into a predicate and reference it from `assert` (Custom Rules) |
+| `predicate <type>.<name> depends on itself through not, count or call` | The recursion passes through `not`, `count`, or `call()`. Write the recursive predicate without them, and negate or count its result where it is used (Custom Rules) |
+| `more than 10000 nested predicate calls` | A variable changes on every recursive call, such as a counter or a list of visited objects. Remove it: the loop check ends the walk (Custom Rules) |
+| `undefined self attribute "<name>"` | The object of that block has no such field. On a grant on a column of a view, read `self.column.view`, not `self.column.table` (Custom Rules) |
+| A check in the child of `any`, `all`, or `count` never fails, and the editor shows `Blocks of type "<name>" are not expected here` | Only `condition` and `predicate` are evaluated there. Move the check into the condition, or into a predicate (Custom Rules) |
+| `expected a policy predicate, but got table`, or another pair of kinds | `call()` got an object of another kind than the predicate. Pass an object of the predicate's kind, such as `self.ref_table` for a table predicate |
+| A rule that compares `on_delete` or `on_update` with `""` matches nothing | An action that is not set reads `NO ACTION`. Compare with `NO ACTION` (Custom Rules) |
+| A rule that reads `before` reports nothing | `atlas schema lint` has no schema before the change. Check the rule with `atlas migrate lint` on a migration that introduces a violation (Rule Patterns) |
 | `command requires 'atlas login'` | Run `atlas login` |
 
 ## Documentation

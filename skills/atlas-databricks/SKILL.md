@@ -1,14 +1,14 @@
 ---
 name: atlas-databricks
-description: "Databricks specifics for Atlas: the extended binary and login, connection URLs and scope (catalog vs schema), the dev catalog (no Docker), Delta table properties, managed and external tables, partitioning and liquid clustering, generated and identity columns, defaults and column mapping, renames, informational keys and checks, collations, column masks and row filters, views, metric views, and materialized views, SQL and Python functions, procedures, Unity Catalog grants, no transactions and no locks, partial failures, schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a Databricks database. For Databricks Lakebase, use atlas-lakebase."
+description: "Databricks specifics for Atlas: the extended binary and login, connection URLs and scope (catalog vs schema), the dev catalog (no Docker), the in-memory verification engine (databricks+memory), Delta table properties, managed and external tables, partitioning and liquid clustering, generated and identity columns, defaults and column mapping, renames, informational keys and checks, collations, column masks and row filters, views, metric views, and materialized views, streaming tables, tags, SQL and Python functions, procedures, Unity Catalog grants, no transactions and no locks, partial failures, schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a Databricks database. For Databricks Lakebase, use atlas-lakebase."
 ---
 
 # Atlas for Databricks
 
 What is specific to Databricks when Atlas manages the schema. The `atlas` skill covers the workflows and
 commands; this skill covers the rules, edge cases, and answers that differ on Databricks. Atlas connects
-through a SQL warehouse and manages Unity Catalog objects: schemas, Delta tables, views, materialized
-views, functions, procedures, and grants.
+through a SQL warehouse and manages Unity Catalog objects: schemas, Delta tables, streaming tables,
+views, materialized views, functions, procedures, and grants.
 
 Databricks Lakebase is a managed PostgreSQL service, not a Unity Catalog database: Atlas manages it with
 the `postgres` driver, so use the `atlas-lakebase` skill instead, with `atlas-postgres`
@@ -21,10 +21,10 @@ This skill is `SKILL.md` plus seven reference files under `references/`, each se
 
 | File | Read it for |
 |------|-------------|
-| `references/dev-database.md` | Installing the extended binary, connection URLs and their scope, the dev catalog and its clean checks, what normalization keeps, the `dev` block and `baseline` |
+| `references/dev-database.md` | Installing the extended binary, connection URLs and their scope, the dev catalog and its clean checks, what normalization keeps, the `dev` block and `baseline`, the in-memory verification engine and its fallback |
 | `references/security.md` | Grants on schemas, tables, views, and routines, Unity Catalog principals, privileges, grants on objects the schema does not declare, masks and row filters |
-| `references/objects.md` | Delta properties, managed and external tables, partitioning and clustering, keys and checks, generated and identity columns, defaults, column changes, renames, collations, types, views, metric views, materialized views, routines, what Atlas does not manage |
-| `references/hcl.md` | Writing the schema in HCL: the `NOT NULL` default, types, every Databricks block and attribute, views, metric views, materialized views, functions, procedures, permissions |
+| `references/objects.md` | Delta properties, managed and external tables, partitioning and clustering, keys and checks, generated and identity columns, defaults, column changes, renames, collations, types, views, metric views, materialized views, streaming tables, routines, tags, what Atlas does not manage |
+| `references/hcl.md` | Writing the schema in HCL: the `NOT NULL` default, types, every Databricks block and attribute, views, metric views, materialized views, streaming tables, functions, procedures, permissions, tags |
 | `references/migrations.md` | Lint codes on Databricks, `--tx-mode none` and the `atlas:txmode none` directive, partial failures and recovery, no locks, the revisions table, baselines |
 | `references/testing.md` | Testing every change: why `atlas schema test` does not run on Databricks, migration tests with seeded rows that also cover functions, views, masks, and checks, CI |
 | `references/custom-rules.md` | Writing a custom lint rule in the HCL rule language when no analyzer covers a check: predicates, operators, what each Databricks object exposes, examples |
@@ -52,9 +52,16 @@ Files section to `../atlas/references/<name>`.
    - At catalog scope, a schema the desired state does not declare, `default` included, is planned for
      `DROP SCHEMA ... CASCADE`. Declare `schema "default" {}`, or use schema scope.
    - The dev URL takes the target's scope: `?catalog=atlas_dev&schema=default`, or `?catalog=atlas_dev`.
-3. There is no Docker dev database. Use a dedicated, empty catalog on the same workspace. At catalog
-   scope it must keep its `default` schema, and every schema in it must be empty. Never point `dev` at
-   a catalog that holds data (`references/dev-database.md`).
+3. There is no Docker dev database. For local work, coding agents, and pull requests, plan in the Atlas
+   Verification Engine: a `databricks+memory://?catalog=dev&schema=default` or
+   `databricks+memory://?catalog=dev` dev URL, with the target's scope, runs in memory with no
+   workspace or token. A statement it does not support fails with
+   `atlas in-memory: unsupported statement`. It does not replicate Databricks, so verify each migration
+   on a live dev catalog or a staging catalog before production (`references/dev-database.md`, The
+   Verification Engine).
+   A live dev catalog is a dedicated, empty catalog on the same workspace. At catalog scope it must keep
+   its `default` schema, and every schema in it must be empty. Never point `dev` at a catalog that holds
+   data (`references/dev-database.md`).
 4. Databricks runs no statement in a transaction, and its SQL driver cannot open one. `schema apply`
    and `migrate apply` default to `--tx-mode file` and fail with an error that starts with
    `starting transaction:` before running anything. Run both with `--tx-mode none`, or set
@@ -85,6 +92,10 @@ Files section to `../atlas/references/<name>`.
     storage clauses rewrites it with `CREATE OR REPLACE MATERIALIZED VIEW`; only its refresh schedule,
     row filter, and column comments and masks change in place. A plain view's query changes in place
     with `ALTER VIEW ... AS`; one that declares `column` blocks is rewritten (`references/objects.md`).
+    With `migrate apply` on a SQL warehouse or Runtime below 19, a rewritten plain view or metric view
+    loses the tags set on it outside Atlas (`references/objects.md`, Tags Set Outside Atlas).
+    A streaming table refreshes with `CREATE OR REFRESH STREAMING TABLE`, which keeps its data, grants,
+    and tags; a column type or partitioning change fails the plan (`references/objects.md`).
 11. Grants are planned only with `mode { permissions = true }` in the env's `schema` block. Grantees are
     Unity Catalog principals that already exist; Atlas creates none. Once the mode is on, a grant the
     desired state does not declare on a managed object is revoked (`references/security.md`).
@@ -96,6 +107,14 @@ Files section to `../atlas/references/<name>`.
 13. When no built-in analyzer covers a check, write a custom lint rule in the HCL rule language, and do
     the same for a convention the user states, such as a comment on every table or no Python functions.
     Lint enforces it on every change (`references/custom-rules.md`).
+14. The `tags` map of a block is the object's full set of tags. `atlas schema apply` unsets every tag
+    the desired state does not declare, tags set in the Databricks UI included, while
+    `atlas migrate diff` never reads the target and leaves them. Before the first `schema apply` on
+    tagged objects, declare the tags to keep and review the plan for `UNSET TAGS`
+    (`references/objects.md`, Tags Set Outside Atlas).
+15. Atlas inspects streaming tables, Lakeflow pipeline tables included. Before the first
+    `atlas schema apply` after an upgrade, declare the streaming tables to keep or exclude them, and
+    review the plan for `DROP TABLE` (`references/objects.md`, Streaming Tables Created Outside Atlas).
 
 ## Quick Answers
 
@@ -104,7 +123,9 @@ Files section to `../atlas/references/<name>`.
 | `The databricks driver is available only as custom build.` | Install the extended binary with `ATLAS_FLAVOR="databricks"` (Rule 1) |
 | `login is required to use the 'databricks' driver` | Run `atlas login`, or `atlas login --token` in CI (Rule 1) |
 | Which URL to give Atlas | `databricks://<token>@<host>:443/sql/1.0/warehouses/<id>?catalog=<catalog>`, with `&schema=<schema>` for schema scope (`references/dev-database.md`, Connection URLs) |
-| A dev database for Databricks | A dedicated empty catalog: `CREATE CATALOG IF NOT EXISTS atlas_dev;` (`references/dev-database.md`) |
+| A dev database for Databricks | For local work, agents, and pull requests, the verification engine with the target's scope: `databricks+memory://?catalog=dev&schema=default` or `databricks+memory://?catalog=dev` (`references/dev-database.md`, The Verification Engine). To verify on Databricks, a dedicated empty catalog: `CREATE CATALOG IF NOT EXISTS atlas_dev;` (`references/dev-database.md`) |
+| `atlas in-memory: unsupported statement: <statement>` | The verification engine does not support the statement, such as `CREATE VOLUME` or a table of another catalog: add `memory=true` to a live dev URL, with `fallback_unsupported_statements=true` for volumes, connections, and external locations, or use a live dev catalog (`references/dev-database.md`, The Verification Engine) |
+| `the fallback parameters require memory=true`, `memory block: url names an in-memory dev-database already`, or `unexpected host "<host>", expect databricks+memory://?catalog=<name>` | The fallback runs only in front of a live `databricks://` dev URL, and a `databricks+memory` URL names no host (`references/dev-database.md`, Errors) |
 | `connected database is not clean: found table "..." in schema "..."` | The dev catalog is not empty, or `dev` points at a real catalog (`references/dev-database.md`, Errors) |
 | `connected database is not clean: default schema "default" not found` | The dev catalog lost its `default` schema: create it again (`references/dev-database.md`, Errors) |
 | `connected database is not clean: ... baseline version or allow-dirty is required` | `migrate apply` on a target that has objects but no revisions table: baseline it (`references/migrations.md`, Existing Databases) |
@@ -122,9 +143,13 @@ Files section to `../atlas/references/<name>`.
 | `unsupported modify table change` after editing a check or renaming a primary key | Give the changed check a new name; rename the key in a hand-written migration (`references/objects.md`, Keys and Constraints) |
 | Lint reports `CD101` or `CD103` on a key that only changed | Atlas drops and re-adds a modified foreign or primary key (Rule 9) |
 | Lint reports `DS103` on a hand-written `RENAME COLUMN` | Lint reads the rename as a drop and an add (`references/migrations.md`, What Lint Catches on Databricks) |
-| `unknown attribute default in block of type column`, or `unknown block type primary_key in block of type view` | A plain view's columns take only `type`, `null`, and `comment`; masks, keys, and expectations belong to `materialized` (`references/hcl.md`, Views) |
+| `unknown attribute default in block of type column`, or `unknown block type primary_key in block of type view` | A plain view's columns take only `type`, `null`, `comment`, and `tags`; masks, keys, and expectations belong to `materialized` or `streaming_table` (`references/hcl.md`, Views) |
+| `schema apply` plans `UNSET TAGS` for tags the schema never declared | The tags in HCL are the full set: declare the tags to keep (Rule 14) |
+| `schema apply` plans `DROP TABLE` for a streaming table the schema never declared | Declare it, or keep it out with `exclude` (Rule 15) |
+| Tags set outside Atlas are gone from a view after `migrate apply` | `CREATE OR REPLACE VIEW` removed them, and the plan sets back only declared tags: set the others again (`references/objects.md`, Tags Set Outside Atlas) |
 | Grants never show up in inspection or plans | Turn on `mode { permissions = true }` (`references/security.md`, Turn It On) |
 | `unknown attribute grantable in block of type permission` | Databricks has no `WITH GRANT OPTION`: remove `grantable` (`references/security.md`) |
+| `find streaming table for permission.for: referenced table "..." not found` | `ref()` names a streaming table the HCL does not declare: declare it and use `for = streaming_table.<name>` (`references/security.md`) |
 | `cluster auto: must be true, or omit the block`, or `refresh on_update: must be true, or omit the block` | Omit the block instead of setting it to `false` (`references/hcl.md`) |
 | A migration failed halfway, and `migrate status` shows it as partially applied | The statements before the failure stayed applied: fix the rest and run `atlas migrate hash` (`references/migrations.md`, Transactions) |
 | `ambiguous revision table` after changing the URL's scope | Set `--revisions-schema` to the schema that holds the existing table (`references/migrations.md`, Revisions Table) |
@@ -136,5 +161,6 @@ Files section to `../atlas/references/<name>`.
 - Dev database: https://atlasgo.io/concepts/dev-database
 - Connection URLs and scope: https://atlasgo.io/concepts/url
 - Databricks guide: https://atlasgo.io/guides/databricks/automatic-migrations
+- Verification engine for Databricks: https://atlasgo.io/guides/databricks/in-memory-verification-engine
 - Lint checks: https://atlasgo.io/lint/analyzers
 - Guides for each database: https://atlasgo.io/databases

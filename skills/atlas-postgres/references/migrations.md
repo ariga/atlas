@@ -15,6 +15,7 @@ account can start a free trial with it.
 | `PG108` | An index on a partitioned table, which blocks writes on every partition | Concurrent Indexes below |
 | `PG109` | Adding an `EXCLUDE` constraint, which locks and scans the table | Concurrent Indexes below |
 | `PG110` | Column order that wastes space to alignment padding | Reorder the columns of a new table |
+| `PG115` | A `lock_safe` materialized view swap in a file without a transaction | Lock-Safe Materialized Views below |
 | `PG301` | A column type or collation change, including a `char(n)` length change, that rewrites the table or an index | Rewrites and Scans below |
 | `PG302` | A new column with a volatile default, which rewrites the table | Rewrites and Scans below |
 | `PG303` | `SET NOT NULL` on an existing column, which scans the table under a lock | Lock-Safe NOT NULL below |
@@ -135,11 +136,44 @@ diff "postgres" {
 - Atlas falls back to a plain `SET NOT NULL` when a validated `CHECK (col IS NOT NULL)` already covers
   the column, or when another change in the same migration rewrites the table anyway.
 
+## Lock-Safe Materialized Views
+
+PostgreSQL has no `CREATE OR REPLACE` for a materialized view, so Atlas plans a changed query as `DROP`
+and `CREATE`, and every query on the view waits for the rebuild. The `lock_safe` policy builds the new
+view next to the live one and swaps it in, so queries wait only for the swap
+(https://atlasgo.io/guides/lock-safe-materialized-views):
+
+```hcl
+diff {
+  materialized {
+    lock_safe = true
+  }
+}
+```
+
+- The policy goes in the generic `diff` block, at the top level or in an `env`. It can be a condition
+  on the view: `self.name`, and `self.schema`, which is empty in schema scope, as in
+  `lock_safe = self.name != "adhoc_revenue"`. Views it does not hold for are dropped and created again.
+- Atlas swaps a view only when its query changes. Keep the generated file as is, including its
+  temporary `__atlas_new` names.
+- The file starts with `-- atlas:txmode file` and runs in a transaction under every `--tx-mode`. Never
+  change it to `none`: lint reports `PG115`, and the fix sets it back to `file`.
+- Atlas drops and creates the view instead when the same migration drops, retypes, or re-collates a
+  column the view reads, or creates again a function or view it reads.
+- Atlas refuses a swap next to a statement that cannot run in a transaction, such as an index the
+  `concurrent_index` policy builds: plan the two changes in separate migrations. It also refuses one
+  that another materialized view reads: leave the view out of the condition, or make the reader a
+  regular view.
+- As with `DROP` and `CREATE`, the new view is owned by the role that runs the migration, and grants
+  Atlas does not manage are not carried over.
+
 ## Transactions
 
 - `atlas migrate apply` runs each file in its own transaction by default (`--tx-mode file`); `all` runs
   every pending file in one, and `none` runs statements without one. `atlas schema apply` supports
   `file` and `none` (https://atlasgo.io/versioned/apply#transaction-configuration).
+- `-- atlas:txmode file` runs one file in a transaction under every `--tx-mode`: its own under `none`,
+  and the shared one under `all`. Atlas writes it on lock-safe materialized view swaps.
 - `-- atlas:txmode none` sets the mode for one file. Use it for statements that cannot run in a
   transaction, such as `CREATE INDEX CONCURRENTLY` (`TX101`), or creating a logical replication slot,
   which otherwise fails with

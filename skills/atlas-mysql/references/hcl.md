@@ -175,6 +175,31 @@ Write parameters inline: `varchar(255)`, `decimal(5,2)`, `datetime(6)`
   }
   ```
 
+- `secondary_engine = RAPID` defines the secondary engine of a MySQL HeatWave table, and
+  `secondary = false` keeps a column out of it. In SQL, they are `SECONDARY_ENGINE = RAPID` and
+  `NOT SECONDARY` (https://atlasgo.io/atlas-schema/hcl#secondary-engine):
+
+  ```hcl
+  table "orders" {
+    schema           = schema.app
+    secondary_engine = RAPID
+    column "id" {
+      type = bigint
+    }
+    column "note" {
+      type      = text
+      secondary = false
+    }
+    primary_key {
+      columns = [column.id]
+    }
+  }
+  ```
+
+  Atlas does not load the table: run `ALTER TABLE ... SECONDARY_LOAD`, for example in a migration file
+  of its own. It also does not plan to remove a secondary engine the schema leaves out. To remove it,
+  delete the attribute and run `ALTER TABLE ... SECONDARY_ENGINE = NULL`.
+
 - Partitions need `atlas login`. A table's `partition` block sets the `type` (`RANGE`, `RANGE_COLUMNS`,
   `LIST`, `LIST_COLUMNS`, `HASH`, `LINEAR_HASH`, `KEY`, or `LINEAR_KEY`), the key in `by` blocks or
   `columns`, and each named partition inside it. Bounds are strings, including `"MAXVALUE"`

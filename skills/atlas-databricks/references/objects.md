@@ -58,9 +58,9 @@ A view's properties are different: they come from its definition, so removing on
 - `cluster { columns = [...] }` writes liquid clustering, `CLUSTER BY (...)`, and `cluster { auto = true }`
   writes `CLUSTER BY AUTO`. Clustering changes in place: `ALTER TABLE ... CLUSTER BY (...)`, and removing
   the block plans `CLUSTER BY NONE`.
-- Partitioning and clustering are alternatives on Databricks. A `materialized` block that declares
-  both fails validation; a `table` that declares both is rejected by Databricks when it is created.
-  Declare one per table.
+- Partitioning and clustering are alternatives on Databricks. A `materialized` or `streaming_table`
+  block that declares both fails validation; a `table` that declares both is rejected by Databricks
+  when it is created. Declare one per table.
 
 ## Keys and Constraints
 
@@ -221,6 +221,42 @@ grammar covers the change. Otherwise it rewrites them:
 - Inspection skips the tables Databricks keeps for pipelines: names starting with `event_log_` and
   `__materialization_mat_`.
 
+## Streaming Tables
+
+Atlas creates a streaming table with `CREATE STREAMING TABLE` and never rewrites it with
+`CREATE OR REPLACE`, which Databricks does not accept for streaming tables:
+
+| Change | Statement Atlas plans |
+|--------|----------------------|
+| Comment | `COMMENT ON TABLE ... IS '...'` |
+| Column comment or mask | `ALTER STREAMING TABLE ... ALTER COLUMN ...` with `COMMENT`, `SET MASK`, or `DROP MASK` |
+| Row filter | `ALTER STREAMING TABLE ... SET ROW FILTER ... ON (...)` or `DROP ROW FILTER` |
+| Refresh schedule (`refresh`) | `ALTER STREAMING TABLE ... ADD SCHEDULE`, `ALTER SCHEDULE`, or `DROP SCHEDULE`; `on_update` writes `TRIGGER ON UPDATE` |
+| Tags | `ALTER STREAMING TABLE ... SET TAGS` or `UNSET TAGS` (Tags below) |
+| Query (`as`), columns, keys, properties, clustering, expectations | One `CREATE OR REFRESH STREAMING TABLE` with the full new definition |
+| Column type, partitioning, or a switch between `table` and `streaming_table` | Refused: the plan fails with an error, for example `changing the partitioning of streaming table "orders" requires dropping and re-creating it`; drop and create the table by hand |
+
+- A column change that refreshes the table is one that adds, drops, or reorders a column, or changes
+  its `null`, `default`, `identity`, or `collation`.
+- `CREATE OR REFRESH` keeps the table's data, grants, and tags, so the plan does not grant again.
+- Tags on a dropped column are unset before `CREATE OR REFRESH`, as Databricks does not drop a column
+  that carries a governed tag. Tags on a new column are set right after it.
+- The reverse of a `CREATE OR REFRESH` is another `CREATE OR REFRESH` with the old definition.
+- If the refresh would also apply a change the diff policy skips, the plan fails instead, for example
+  `refreshing streaming table "orders" modifies column "region", which the diff policy skips`.
+- A foreign key that changes apart from a refresh, as when the key it references is replaced or the
+  tables reference each other, fails the plan: change it in a separate migration.
+
+### Streaming Tables Created Outside Atlas
+
+Atlas ignored streaming tables before it managed them. `atlas schema apply` now inspects them, so a
+streaming table on the target that the desired state does not declare, one a Lakeflow pipeline owns
+included, is planned for `DROP TABLE`. Before the first `schema apply` after an upgrade, declare the
+streaming tables to keep, or keep them out with `exclude` or a `diff { skip { drop_table = true } }`
+policy, and review the plan with `--dry-run`. `drop_table` also keeps every other table from being
+dropped. A streaming table that a flow fills (AUTO CDC or `CREATE FLOW`) is not inspected, so a plan
+never drops it.
+
 ## Functions and Procedures
 
 - Functions take `lang = SQL` or `lang = PYTHON`. A SQL function's `as` is the expression after
@@ -247,6 +283,59 @@ grammar covers the change. Otherwise it rewrites them:
   Atlas hides it, so `schema "default" {}` matches a fresh catalog.
 - Dropping a schema plans `DROP SCHEMA ... CASCADE`, which drops every object in it.
 
+## Tags
+
+Tags are a `tags` map on schemas, tables, views, metric views, materialized views, and streaming
+tables, and on the columns of tables, views, materialized views, and streaming tables
+(`references/hcl.md`, Tags). Atlas sets the tags of an object right after it creates the object, and
+plans each change on the object that carries the tag:
+
+| Change | Statement Atlas plans |
+|--------|----------------------|
+| New or changed value | `ALTER SCHEMA`, `TABLE`, `VIEW`, `MATERIALIZED VIEW`, or `STREAMING TABLE ... SET TAGS ('key' = 'value')` |
+| Removed tag | `ALTER SCHEMA`, `TABLE`, `VIEW`, `MATERIALIZED VIEW`, or `STREAMING TABLE ... UNSET TAGS ('key')` |
+| Column of a table, materialized view, or streaming table | `ALTER TABLE`, `ALTER MATERIALIZED VIEW`, or `ALTER STREAMING TABLE ... ALTER COLUMN c SET TAGS` or `UNSET TAGS` |
+| Column of a plain view | `SET TAG ON COLUMN` or `UNSET TAG ON COLUMN`, one statement per tag |
+
+- A changed value overwrites the old one. On a plain view's column, the tag is unset, then set.
+- Removing the whole `tags` attribute unsets every tag Atlas manages on the object.
+- On a SQL warehouse or Databricks Runtime below 19, `CREATE OR REPLACE VIEW` removes every tag of a
+  plain view or metric view and of its columns. When a change rewrites one (Views and Materialized
+  Views above), the plan sets every declared tag again right after it, unchanged ones included.
+  Materialized views keep their tags when they are rewritten, so their plans hold only the changes.
+- Streaming tables keep their tags through `CREATE OR REFRESH`, so their plans hold only the changes.
+- With `atlas migrate diff`, use the same kind of compute for the dev database and the target. With a
+  dev database on Databricks Runtime 19 or later, where a rewritten view keeps its tags, the migration
+  does not set the unchanged tags again, and a SQL warehouse target loses them.
+
+### Tags Set Outside Atlas
+
+The tags in HCL are the full set for each object Atlas manages. What happens to a tag set in the
+Databricks UI or by a data steward depends on the workflow:
+
+- `atlas schema apply` reads the target and unsets every tag the desired state does not declare, on
+  schemas, tables, views, metric views, materialized views, streaming tables, and their columns.
+  Atlas ignored tags before it managed them, so after an upgrade the next `schema apply` removes every
+  undeclared tag. Before applying, declare the tags to keep in HCL and review the plan for `UNSET TAGS`.
+- `atlas migrate diff` plans from the migration directory, not the target, so it unsets only the tags
+  that earlier migrations set, and tags set outside Atlas stay. The exception is a migration that
+  rewrites a plain view or metric view: on a SQL warehouse or Runtime below 19 the view loses them, and
+  the plan sets back only the declared tags. Review the plan for `CREATE OR REPLACE VIEW` on a tagged
+  view, and tell the user which tags to set again after applying it.
+
+### Tags Atlas Does Not Manage
+
+- System tags, whose keys contain a dot, such as `system.certification_status` and
+  `class.email_address`. They cannot be declared, and Atlas never unsets them for being absent from
+  the schema. A `schema apply` plan unsets one right before dropping a column that carries it, as
+  Databricks does not drop such a column, and sets them again after rewriting a plain view on a SQL
+  warehouse or Runtime below 19. With `migrate apply` there, a rewritten view loses them.
+- Tags on the columns of a metric view: only the metric view itself takes tags.
+- Tags on the columns of a view or materialized view that its block does not declare in `column`
+  blocks. A materialized view keeps them when it is rewritten. When `atlas schema apply` rewrites a
+  plain view, it sets them again on the columns that remain, which it learns from the dev database.
+  With `migrate apply` on a SQL warehouse or Runtime below 19, a rewritten plain view loses them.
+
 ## Statistics
 
 `atlas schema stats inspect --env <name>` reports each table's size in bytes from `DESCRIBE DETAIL`, as
@@ -254,7 +343,8 @@ Prometheus metrics.
 
 ## Not Managed by Atlas
 
-Atlas has no blocks for catalogs, volumes, tags, streaming tables, external locations, storage
-credentials, connections, models, or principals, and does not inspect owners. The HCL has no `data`
-block, so seed rows go in migration files or Data Scripts. Manage these objects outside Atlas, and keep
-any of them that inspection reports out of plans with `exclude`.
+Atlas has no blocks for catalogs, volumes, external locations, storage credentials, connections,
+models, or principals, and does not inspect owners. Tags are an attribute, not a block
+(Tags above). The HCL has no `data` block, so seed rows go in migration files or Data Scripts. Manage
+these objects outside Atlas, and keep any of them that inspection reports out of plans with `exclude`.
+Foreign tables (Lakehouse Federation) are not inspected, so a plan never drops them.

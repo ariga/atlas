@@ -62,7 +62,22 @@ schema "BRONZE" {
 - `transient` is fixed at creation (`references/objects.md`). `managed_access = true` is
   `WITH MANAGED ACCESS`.
 - Iceberg defaults for the schema's tables: `external_volume`, `catalog`, `iceberg_version_default`,
-  `replace_invalid_characters`, `storage_serialization_policy`, `iceberg_merge_on_read_behavior`.
+  `replace_invalid_characters`, `storage_serialization_policy`, `iceberg_merge_on_read_behavior`,
+  `iceberg_default_ddl_collation`, `enable_data_compaction`. `enable_data_compaction` and
+  `iceberg_default_ddl_collation` apply to Snowflake-managed Iceberg tables only, and the collation
+  applies to string columns created later, not to existing ones.
+- `log_level` (such as `WARN`), `trace_level` (such as `ON_EVENT`), `object_visibility = PRIVILEGED`,
+  and `classification_profile` (the fully qualified name `database.schema.profile`, as a string) set
+  the Snowflake parameters of the same name. A repeatable `contact` block takes a `purpose`
+  (`ACCESS_APPROVAL`, `SECURITY_COMPLIANCE`, `STEWARD`, or `SUPPORT`) and the contact's fully qualified
+  `name` (`database.schema.contact`), planned as `WITH CONTACT`.
+- In the declarative workflow, `atlas schema apply` unsets `log_level`, `trace_level`,
+  `enable_data_compaction`, `iceberg_default_ddl_collation`, `object_visibility`,
+  `classification_profile`, and `contact` purposes that a schema sets outside Atlas and the desired
+  state does not declare, such as `ALTER SCHEMA "LOG_TEST" UNSET LOG_LEVEL` or `UNSET CONTACT SUPPORT`.
+  Declare them to keep them. Values the schema inherits from the database or account are not changes,
+  but declaring one plans a single `ALTER SCHEMA ... SET` on the first run, which sets it on the
+  schema; later diffs are clean.
 - Changing schema attributes needs database scope (`references/dev-database.md`).
 
 ## Columns
@@ -156,8 +171,18 @@ table "EVENTS" {
   `ALTER TABLE ... CLUSTER BY (...)`; removing it is `DROP CLUSTERING KEY`.
 - `change_tracking` and `enable_schema_evolution` turn the settings on. Leaving `change_tracking` out is
   no change: an incremental dynamic table turns it on for the tables it reads.
+- `error_logging`, `row_timestamp`, `default_ddl_collation`, and `data_metric_schedule` set the
+  Snowflake table parameters of the same name. `search_optimization = true` is
+  `ALTER TABLE ... ADD SEARCH OPTIMIZATION`.
+- Leaving out `error_logging` or `row_timestamp` keeps the current value. Setting one to `false`
+  deletes the error table or the row commit times.
+- Atlas reads `search_optimization`, `data_metric_schedule`, `default_ddl_collation`, the data metric
+  functions set on a table, and, with `policies = true`, its storage lifecycle policy.
+  `atlas schema apply` removes the ones the desired state does not declare, including ones set outside
+  Atlas: run `atlas schema inspect` and declare the ones to keep.
 - Constraints: `primary_key`, `unique`, and `foreign_key` blocks, with `columns`, `ref_columns`, and
-  `comment`. There are no `index` or `check` blocks, and no `on_delete` or `on_update`.
+  `comment`. A `table` takes no `index` or `check` blocks, and no `on_delete` or `on_update`. Secondary
+  indexes exist only on a `hybrid_table` (Other Table Kinds).
 
 ## Other Table Kinds
 
@@ -165,7 +190,7 @@ table "EVENTS" {
 dynamic_table "DAILY_EVENTS" {
   schema       = schema.SILVER
   target_lag   = "1 hour"   # or DOWNSTREAM
-  refresh_mode = INCREMENTAL # AUTO, FULL
+  refresh_mode = INCREMENTAL # AUTO, FULL, ADAPTIVE, CUSTOM_INCREMENTAL
   initialize   = ON_CREATE  # ON_SCHEDULE; create-time only
   warehouse    = "TRANSFORM_WH"
   as           = "SELECT TO_DATE(\"OCCURRED_AT\") AS \"DAY\", COUNT(*) AS \"N\" FROM \"BRONZE\".\"EVENTS\" GROUP BY 1"
@@ -177,10 +202,45 @@ dynamic_table "DAILY_EVENTS" {
 
 - A `dynamic_table` takes its column types from the query; `column` blocks name the columns, and take
   `comment`, `null`, `tag`, and `policy`. Always set `warehouse` (Rule 8 in `SKILL.md`).
+- `refresh_using` replaces `as` with the DML statement run on each refresh, such as
+  `INSERT INTO SELF ...`. A `dynamic_table` sets one of the two. `frozen_where`, the condition that
+  defines the table's frozen region, goes only with `as`. A table with either one is changed with
+  `CREATE OR ALTER` (`references/objects.md`).
+- A `dynamic_table` also takes `scheduler` (`ENABLE` or `DISABLE`), `initialization_warehouse`,
+  `require_user`, `execute_as_user`, `use_secondary_roles`, `log_level`, `iceberg`, `external_volume`,
+  `catalog`, `iceberg_version`, and `target_file_size`. A table with `scheduler = DISABLE` takes no
+  `target_lag`, which is required otherwise. `iceberg = true` requires `external_volume` and `catalog`.
+- `row_timestamp`, `default_ddl_collation`, `data_metric_schedule`, `search_optimization`,
+  `data_metric_function` blocks, and `policy "storage_lifecycle"` work on a `dynamic_table` as on a
+  `table` (Tables). Setting `row_timestamp` to `false` deletes the row commit times.
+- When the desired state leaves out a setting the dynamic table has: `row_timestamp` and
+  `iceberg_version` keep their current values; `scheduler` goes back to `ENABLE`, which needs
+  `target_lag`; leaving out `require_user`, `transient`, `iceberg`, or `target_file_size` drops and
+  creates the table. `atlas schema apply` removes `frozen_where`, `initialization_warehouse`,
+  `execute_as_user`, `use_secondary_roles`, `default_ddl_collation`, `log_level`,
+  `search_optimization`, `data_metric_schedule`, data metric functions (when the env reads functions),
+  and storage lifecycle policies (with `policies = true`), including ones set outside Atlas. Run
+  `atlas schema inspect` and declare the ones to keep.
 - A `hybrid_table` takes the same columns and constraints as a `table`, and needs a `primary_key`.
+  Named `index` blocks declare its secondary indexes: `columns` is the key, and the optional `include`
+  lists the columns the index stores for the queries it covers:
+
+  ```hcl
+  index "idx_customer" {
+    columns = [column.customer_id]
+    include = [column.status]
+  }
+  ```
+
+  Snowflake builds an index added to an existing hybrid table after the statement returns, and Atlas
+  waits for each build. When a build fails, such as a unique key added on duplicate rows,
+  `atlas schema apply` fails, and the next `atlas schema apply` may report no changes while the failed
+  index stays in Snowflake: fix the failed index before applying again. `atlas schema apply` removes
+  the indexes the desired state does not declare, including ones created outside Atlas: run
+  `atlas schema inspect` and declare the ones to keep.
 - An `external_table` needs a `location` block (`stage`, optional `path`), and takes `file_format` as a
-  reference or a map, `pattern`, `partition_by`, `auto_refresh`, and `refresh_on_create`. Its columns are
-  virtual, each with `as`:
+  reference or a map, `pattern`, `partition_by`, `partition_type`, `auto_refresh`, `refresh_on_create`,
+  `data_metric_schedule`, and `data_metric_function` blocks. Its columns are virtual, each with `as`:
 
   ```hcl
   external_table "EXT_CLAIM_FILES" {
@@ -205,9 +265,30 @@ dynamic_table "DAILY_EVENTS" {
   Snowflake adds a `VALUE` column to every external table, holding each record of the file.
   Inspection leaves it out; do not declare it.
 
+  `partition_type = USER_SPECIFIED` is for partitions added with
+  `ALTER EXTERNAL TABLE ... ADD PARTITION` instead of computed from the partition columns, which then
+  read their values from `METADATA$EXTERNAL_TABLE_PARTITION`. It requires `partition_by`, and cannot be
+  combined with `pattern`, `auto_refresh = true`, or `refresh_on_create = true`. Atlas does not add the
+  partitions, and recreating the table loses them (`references/objects.md`).
+  The `data_metric_schedule` attribute and `data_metric_function` blocks work as on a `table` (Tables).
+  The `columns` of a `data_metric_function` block can also name `VALUE`, `METADATA$FILENAME`, and
+  `METADATA$FILE_ROW_NUMBER`, which Snowflake adds to every external table. On a table with
+  `partition_type`, they can also name `METADATA$EXTERNAL_TABLE_PARTITION`.
+
+  `atlas schema apply` removes the `data_metric_schedule` and the data metric functions the desired
+  state does not declare, including ones set outside Atlas. When the desired state leaves out the
+  `partition_type = USER_SPECIFIED` of an existing table, it fails instead, and without a dev
+  database, drops the table first. Run `atlas schema inspect` and declare them before the first apply.
+
 - An `iceberg_table` needs `external_volume` and `catalog` (`"SNOWFLAKE_MANAGED"` and `"SNOWFLAKE"` for
-  Snowflake-managed tables), and takes `base_location`, `partition_by` or `cluster_by` (not both),
-  `target_file_size`, `path_layout`, `iceberg_version`, and more. Change tracking is always on:
+  Snowflake-managed tables), and takes `base_location`, `catalog_namespace`, `partition_by` or
+  `cluster_by` (not both), `target_file_size`, `path_layout`, `iceberg_version`,
+  `iceberg_merge_on_read_behavior`, `enable_schema_evolution`, `search_optimization`, and more.
+  Changing `catalog_namespace` recreates the table (`references/objects.md`). Leaving out
+  `catalog_namespace` or `iceberg_version` keeps the current value. `atlas schema apply` removes
+  `iceberg_merge_on_read_behavior`, `enable_schema_evolution`, and search optimization the desired
+  state does not declare, including ones set outside Atlas: run `atlas schema inspect` and declare the
+  ones to keep. Change tracking is always on:
   `change_tracking = false` fails with
   `iceberg table "...": change tracking is always enabled and cannot be turned off`.
 
@@ -356,6 +437,44 @@ function "PY_DOUBLE" {
 - Procedures take the same, plus `execute_as = RESTRICTED_CALLER`, `arg` `mode` (`IN`, `OUT`), and a
   `return` block with `type` and `null`.
 
+Each `arg` of a `data_metric_function` is a table argument whose `column` blocks declare its columns.
+It takes the required `schema` and `as` attributes and `arg` blocks, the optional `return`,
+`secure`, `comment`, and `depends_on` attributes, and `tag` blocks. `return` can also be a block
+with `type` and `null`:
+
+```hcl
+data_metric_function "INVALID_EMAIL_COUNT" {
+  schema = schema.PUBLIC
+  arg "ARG_T" {
+    column "ARG_EMAIL" {
+      type = VARCHAR
+    }
+  }
+  as = "SELECT COUNT_IF(NOT REGEXP_LIKE(ARG_EMAIL, '^[^@]+@[^@]+$')) FROM ARG_T"
+}
+```
+
+A `data_metric_function` block inside a `table` sets a function on the table. It takes `ref` (a
+`data_metric_function` reference or a string), the `columns` the function reads, and repeatable, named
+`expectation` blocks whose `expression` checks the result, read by `VALUE`. Each block sets one function
+on one list of columns. System functions (`SNOWFLAKE.CORE`) are not managed:
+
+```hcl
+table "USERS" {
+  schema = schema.PUBLIC
+  column "EMAIL" {
+    type = VARCHAR
+  }
+  data_metric_function {
+    ref     = data_metric_function.INVALID_EMAIL_COUNT
+    columns = ["EMAIL"]
+    expectation "NO_INVALID" {
+      expression = "VALUE = 0"
+    }
+  }
+}
+```
+
 ## Tags and Policies
 
 ```hcl
@@ -379,6 +498,17 @@ row_access_policy "BY_REGION" {
     type = VARCHAR
   }
   as = "REGION IN ('US', 'EU')"
+}
+
+storage_lifecycle_policy "ARCHIVE_OLD_EVENTS" {
+  schema = schema.PUBLIC
+  arg "EVENT_DATE" {
+    type = DATE
+  }
+  as               = "EVENT_DATE < CURRENT_DATE() - 365"
+  archive_tier     = COOL
+  archive_for_days = 90
+  comment          = "Archive events older than a year for 90 days"
 }
 
 table "CUSTOMERS" {
@@ -405,15 +535,31 @@ table "CUSTOMERS" {
 
 - Tags and policies are planned only with `tags = true` and `policies = true` in `mode "snowflake"`.
 - A `tag` assignment block goes on schemas, tables of every kind, columns, views, tasks, alerts,
-  stages, pipes, functions, procedures, policies, warehouses, and external access integrations. `ref`
-  is `tag.X`, `tag.SCHEMA.X` when the name repeats across schemas, or a string such as
-  `"GOVERNANCE.PII"` for a tag outside the env's scope.
+  stages, pipes, functions, data metric functions, procedures, policies, warehouses, and external
+  access integrations. `ref` is `tag.X`, `tag.SCHEMA.X` when the name repeats across schemas, or a
+  string such as `"GOVERNANCE.PII"` for a tag outside the env's scope.
+- A top-level `tag` takes `masking_policies`, the masking policies set on the tag with
+  `ALTER TAG ... SET MASKING POLICY`. Snowflake masks every column that carries the tag with the policy
+  for the column's data type, so those columns need no `policy "masking"` block of their own:
+
+  ```hcl
+  tag "PII" {
+    schema           = schema.PUBLIC
+    masking_policies = [masking_policy.MASK_EMAIL]
+  }
+  ```
+
+  Reference `masking_policy` blocks the env manages: Atlas reads back only the policies in its scope.
 - A `policy` block's label is the kind. On a table: `row_access` (with `columns`), `aggregation` (with
-  optional `entity_key`), and `join`. On a column: `masking` (with optional `using`) and `projection`.
+  optional `entity_key`), and `join`. A `table` block also takes `storage_lifecycle` (with `columns`).
+  On a column: `masking` (with optional `using`) and `projection`.
   A `row_access` attachment without `columns` fails with
   `missing required attribute columns in block policy`.
 - `projection_policy`, `aggregation_policy`, and `join_policy` blocks take `as` with the constraint,
   such as `as = "AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 11)"`.
+- A `storage_lifecycle_policy` body (`as`) returns `BOOLEAN`. Set `archive_tier` (`COOL` or `COLD`) and
+  `archive_for_days` together to archive the rows it selects, or leave both out to expire them instead.
+  Declaring only one fails when Atlas reads the HCL.
 
 ## Account-Level Blocks
 

@@ -124,6 +124,7 @@ A new catalog comes with a `default` schema. Atlas uses it as follows:
   or, if the catalog is empty, uses it as a sandbox and drops what it created.
 - Each plan creates the desired objects on the dev catalog through the warehouse, so a plan takes
   seconds, not milliseconds. A materialized view in the desired state is created there on every plan.
+  To plan without the warehouse, use the verification engine (The Verification Engine, below).
 
 ### What normalization keeps
 
@@ -168,6 +169,85 @@ env "prod" {
   path, the catalog's default collation) stay out of the plan.
 - An object in another catalog that the SQL names must already exist there.
 
+## The Verification Engine
+
+The Atlas Verification Engine takes the place of the dev catalog in memory, inside the Atlas process,
+with no workspace, warehouse, or token
+(https://atlasgo.io/guides/databricks/in-memory-verification-engine). It needs the extended binary and
+`atlas login`, like the Databricks driver. Plans and lint run in it, and produce the same plan as a live
+dev catalog:
+
+```shell
+# When working on a single schema.
+--dev-url "databricks+memory://?catalog=dev&schema=default"
+
+# When working on multiple schemas.
+--dev-url "databricks+memory://?catalog=dev"
+```
+
+```hcl
+env "local" {
+  src = "file://schema.hcl"
+  dev = "databricks+memory://?catalog=dev"
+  migration {
+    dir = "file://migrations"
+  }
+}
+```
+
+- `catalog` names the catalog, `main` when left out, and `schema` optionally names the schema, as in a
+  `databricks://` URL. The dev URL takes the target's scope. The URL names no host.
+- Each command starts it empty, and nothing is left to clean up. To keep state between commands, add
+  `dir=<path>` to a `databricks+memory` target URL, such as
+  `--url "databricks+memory://?catalog=app&dir=.atlas/memory"`, and add the directory to `.gitignore`.
+- `schema apply`, even with `--dry-run`, and `schema plan` still connect to the catalog in `--url`,
+  unless it is a `databricks+memory` URL too.
+- A statement it does not support fails with `atlas in-memory: unsupported statement: <statement>`, and
+  changes nothing. `CREATE VOLUME`, `CREATE CONNECTION`, `CREATE EXTERNAL LOCATION`, and tables of other
+  catalogs fail this way. A table or schema with a `LOCATION` is accepted, and its path is not checked.
+- It does not replicate Databricks, so a migration that passes in memory can still fail on Databricks.
+  Verify every migration on Databricks before production: set a live dev catalog as the dev URL of the
+  default branch's job that pushes the migration directory, make the deploy jobs wait for it, and apply
+  to a staging catalog before production. Pull request jobs keep the verification engine and need no
+  Databricks token (https://atlasgo.io/guides/databricks/in-memory-verification-engine#best-practices).
+
+### In front of a live dev catalog
+
+Add `memory=true` to the `databricks://` URL of a live dev catalog. Statements on the objects of the
+managed schemas stay in memory. Statements that read tables of other catalogs, including foreign
+catalogs, and grants and revokes run on Databricks. The live dev catalog keeps the requirements of the
+dev catalog above. On a target URL, `memory=true` has no effect.
+
+`CREATE VOLUME`, `CREATE CONNECTION`, and `CREATE EXTERNAL LOCATION` run on Databricks only with
+`fallback_unsupported_statements=true`: `fallback_match=<pattern>` does not select them. Once such a
+statement has run, the rest of the command runs on the live dev catalog. Both fallback parameters
+require `memory=true`. A table or schema with a `LOCATION` stays in memory even with a fallback, so test
+its path on staging.
+
+In `atlas.hcl`, a `memory` block in a `dev` block adds `memory=true` and the fallback parameters to its
+URL, which must be a live `databricks://` URL:
+
+```hcl
+dev "databricks" "dev" {
+  url = getenv("DATABRICKS_DEV_URL")
+  memory {
+    fallback {
+      unsupported_statements = true
+    }
+  }
+}
+
+env "dev" {
+  src = "file://schema.hcl"
+  dev = dev.databricks.dev.url
+  migration {
+    dir = "file://migrations"
+  }
+}
+```
+
+A `baseline` in the same `dev` block runs in the verification engine at the start of each command.
+
 ## Errors
 
 | Error | Cause | Fix |
@@ -180,3 +260,10 @@ env "prod" {
 | `connected database is not clean: default schema "default" not found` | The catalog-scoped dev catalog has no `default` schema | `CREATE SCHEMA atlas_dev.default;` |
 | `connected database is not clean: found schema "..."` | `migrate apply` on a target that has schemas but no revisions table | Baseline the target (`references/migrations.md`, Existing Databases) |
 | `databricks: schema "..." was not found` | A schema-scoped URL names a schema that does not exist | Create the schema, or fix the parameter |
+| `atlas in-memory: unsupported statement: <statement>` | The verification engine does not support the statement | Run in front of a live dev catalog with a fallback, or use a live dev catalog |
+| `unsupported statement, which the fallback of the dev database does not run on the live database` | With `memory=true`, no fallback parameter selects the statement | Add `fallback_unsupported_statements=true` |
+| `the fallback parameters require memory=true` | A fallback parameter on a `databricks+memory` URL, or on a URL without `memory=true` | Add `memory=true` to the URL of a live dev catalog |
+| `fallback_match: pattern "<pattern>" selects type "<type>", which the in-memory dev database does not tell apart` | A pattern selects a type other than `schema` | Select the objects by name, such as `app.orders_*` |
+| `unexpected host "<host>", expect databricks+memory://?catalog=<name>` | A `databricks+memory` URL names a host | Remove the host |
+| `memory block: url names an in-memory dev-database already, which runs in front of no live database` | The `url` of a `dev` block with a `memory` block is a `databricks+memory` URL | Remove the `memory` block, or set `url` to a live dev catalog |
+| `sql/sqlclient: unknown driver "databricks+memory"` | The standard binary | Install the extended binary, or set `flavor: databricks` on `ariga/setup-atlas` |

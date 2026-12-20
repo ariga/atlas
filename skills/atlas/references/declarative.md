@@ -141,6 +141,7 @@ column-add plan so both run together at deploy time.
 
 - `atlas schema plan` pushes as `APPROVED` unless `--pending`. A `PENDING` plan is approved with
   `atlas schema plan approve --url ...`, in the registry UI, or by the `schema/plan/approve` CI step.
+  A custom registry (`repo { url }`) has no UI: use the command or the CI step.
 - Protected flows in the registry restrict who may push schemas, push approved plans, or approve.
 - If two approved plans exist for the same transition (one per environment, say), `schema apply`
   aborts with "multiple pre-planned migrations were found". Pass `--plan <name>` or `rm` the extra one.
@@ -156,6 +157,15 @@ atlas schema push --env dev app --version 20260301120000 --desc "add email"
 
 The pushed schema is what `schema plan` uses as the last known state, what `schema apply` can deploy
 from (`--to "atlas://app?tag=latest"`), and what the Kubernetes operator and Terraform provider read.
+
+To store a schema repo outside Atlas Cloud, set `url` in its `repo` block to a blob storage bucket
+(AWS S3, Google Cloud Storage, Azure Blob Storage) or an OCI registry. URL formats are in
+https://atlasgo.io/cloud/features/registry#storing-schemas-outside-atlas-cloud. Schema states and
+plans are then stored at the url, and `atlas://` reads resolve against it. The commands still need
+`atlas login`. Buckets use the provider's standard credentials. An OCI URL carries its credentials:
+read it with `getenv("ATLAS_REGISTRY_URL")`, never as a literal in `atlas.hcl`. A `backup` list next
+to it gets a copy of every write. States and plans already in Atlas Cloud are not copied: push them
+again after setting `url`.
 
 ## Agent Workflow
 
@@ -186,6 +196,7 @@ Reviewed change (registry, plan workflow):
 | `auto-approve is not allowed when a lint policy is set to "<policy>"` | The env's `lint { review }` decides the approval: drop `--auto-approve`, or remove the policy from an env where the pipeline is the approver |
 | `cannot tag a non-existing schema definition. Sync the schema first with a tag of 'latest'` | The repo has no `latest` version yet: run `atlas schema push --env <name>` without `--tag` once, then the tagged push |
 | `available only to Atlas Pro users` | `schema plan`, the review policy, and `schema test` need a login. Run `atlas login` |
+| `repo url "<url>": file does not exist` reading `atlas://<repo>` | The custom registry has no `latest`: push once without `--tag` |
 
 ## Documentation
 

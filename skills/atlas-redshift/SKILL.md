@@ -1,6 +1,6 @@
 ---
 name: atlas-redshift
-description: "Redshift specifics for Atlas: the login-only driver, redshift:// and Data API (redshift+http://) URLs and their scope, the dev database without Docker, distribution, sort keys, and encodings, identity columns, column changes Redshift cannot ALTER and the allow_recreate policy, views and materialized views, functions and procedures, users, groups, roles and grants, datashares, external schemas, statements that cannot run in a transaction, no advisory lock, schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a Redshift database."
+description: "Redshift specifics for Atlas: the login-only driver, redshift:// and Data API (redshift+http://) URLs and their scope, the dev database without Docker, the in-memory verification engine (redshift+memory), distribution, sort keys, and encodings, identity columns, column changes Redshift cannot ALTER and the allow_recreate policy, views and materialized views, functions and procedures, users, groups, roles and grants, datashares, external schemas, statements that cannot run in a transaction, no advisory lock, schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a Redshift database."
 ---
 
 # Atlas for Redshift
@@ -18,7 +18,7 @@ This skill is `SKILL.md` plus seven reference files under `references/`, each se
 
 | File | Read it for |
 |------|-------------|
-| `references/dev-database.md` | The dev URL and its scope, the dev database without Docker, the `dev` block and `baseline`, `redshift://` and Data API URLs, Serverless and provisioned clusters, connection errors |
+| `references/dev-database.md` | The dev URL and its scope, the dev database without Docker, the `dev` block and `baseline`, the in-memory verification engine and its fallback, `redshift://` and Data API URLs, Serverless and provisioned clusters, connection errors |
 | `references/security.md` | Users, groups, roles, memberships, GRANT and REVOKE, `ALL` expansion, `PUBLIC` on functions, external and IAM principals, passwords |
 | `references/objects.md` | What needs a login, distribution, sort keys and encodings, identity columns, column changes and rebuilds, views, routines, external schemas, datashares, what Atlas does not manage |
 | `references/hcl.md` | Writing the schema in HCL: the `NOT NULL` default, column types, defaults, `identity`, `encode`, `distribution`, `sort`, views, routines, `external`, `datashare`, roles and grants |
@@ -49,12 +49,18 @@ Files section to `../atlas/references/<name>`.
      empty schema with the target schema's name. A dev schema of another name, such as `public`, puts
      `COMMENT ON SCHEMA "<name>" IS ''` into the first migration file, and every later replay fails
      with `schema "<name>" does not exist` (`references/dev-database.md`).
-3. Redshift has no Docker image: `docker://redshift/...` fails. The dev database is a real, empty
-   database you provide. A second database on the target's cluster works for schema objects. A
-   migration directory that creates users, groups, roles, or datashares replays them on the dev
-   database's cluster, where their names are cluster-wide: give such projects a dev database on its own
-   cluster or Serverless workgroup (`references/dev-database.md`). Never point `dev` at a real
-   environment's database.
+3. Redshift has no Docker image: `docker://redshift/...` fails. For local work, coding agents, pull
+   requests, and tests, plan in the Atlas Verification Engine: a
+   `redshift+memory:///dev?search_path=public` or `redshift+memory:///dev` dev URL, with the target's
+   scope, runs in memory with no cluster or credentials, and fills in the same encodings and styles as
+   Redshift. A statement it does not support fails with `atlas in-memory: unsupported statement`. It
+   does not replicate Redshift, so verify each migration on a live dev database or a staging database
+   before production (`references/dev-database.md`, The Verification Engine).
+   A live dev database is a real, empty database you provide. A second database on the target's
+   cluster works for schema objects. A migration directory that creates users, groups, roles, or
+   datashares replays them on the dev database's cluster, where their names are cluster-wide: give
+   such projects a dev database on its own cluster or Serverless workgroup
+   (`references/dev-database.md`). Never point `dev` at a real environment's database.
 4. Always plan with a dev URL. Redshift picks column encodings, distribution and sort styles, and type
    sizes (`varchar` becomes `character_varying(256)`); without the dev database the desired state does
    not match what inspection reads back, and every plan repeats changes.
@@ -98,7 +104,11 @@ Files section to `../atlas/references/<name>`.
 | Question | Answer |
 |----------|--------|
 | `login is required to use the 'redshift' driver` | Ask the user to run `atlas login` (Rule 1) |
-| `unsupported docker image "redshift"` | Redshift has no Docker image: give Atlas an empty database on a cluster or workgroup (`references/dev-database.md`, Your Own Dev Database) |
+| `unsupported docker image "redshift"` | Redshift has no Docker image: use the verification engine, `redshift+memory:///dev?search_path=public` or `redshift+memory:///dev` (`references/dev-database.md`, The Verification Engine), or give Atlas an empty database on a cluster or workgroup (`references/dev-database.md`, Your Own Dev Database) |
+| `The redshift+memory driver is available only to Atlas Pro users` | Ask the user to run `atlas login` (Rule 1) |
+| `atlas in-memory: unsupported statement: <statement>` | The verification engine does not support the statement, such as `CREATE EXTERNAL TABLE`: add `memory=true` and a fallback to a live `redshift://` dev URL, or use a live dev database (`references/dev-database.md`, The Verification Engine) |
+| `unsupported statement, which the fallback of the dev database does not run on the live database` | With `memory=true`, `CREATE EXTERNAL SCHEMA` and statements the engine does not support need a fallback: add `fallback_unsupported_statements=true`, or `fallback_match` for their objects (`references/dev-database.md`, In front of a live dev database) |
+| `memory=true requires a redshift:// URL, as the Data API runs each statement in a session of its own` | Use a `redshift://` URL for the live dev database (`references/dev-database.md`, Errors) |
 | Which URL for Serverless, a provisioned cluster, or a cluster without network access | `redshift://` over the endpoint, or `redshift+http://workgroup(name)/db` and `redshift+http://cluster(name)/db` through the Data API (`references/dev-database.md`, Connection URLs) |
 | `invalid host: ...` or `invalid authorization source: ...` on a Data API URL | The host must be `workgroup(<name>)` or `cluster(<id>)` (`references/dev-database.md`, Connection URLs) |
 | `sql/redshift: connection mode must be schema or database, received "..."` | The `mode` parameter of a Data API URL takes `schema` or `database` (`references/dev-database.md`) |
@@ -137,6 +147,7 @@ Files section to `../atlas/references/<name>`.
 
 - Redshift HCL reference: https://atlasgo.io/hcl/redshift
 - Getting started: https://atlasgo.io/guides/redshift/automatic-migrations
+- Verification engine for Redshift: https://atlasgo.io/guides/redshift/in-memory-verification-engine
 - Dev database: https://atlasgo.io/concepts/dev-database
 - Security: https://atlasgo.io/guides/redshift/security-declarative,
   https://atlasgo.io/guides/redshift/security-versioned

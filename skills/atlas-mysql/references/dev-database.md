@@ -257,6 +257,11 @@ on the target, and start the dev server with the same values through `command` i
   }
   ```
 
+- MySQL HeatWave connects with a regular `mysql://` URL, and its dev database is a regular MySQL image,
+  which accepts `SECONDARY_ENGINE = RAPID` without a HeatWave cluster
+  (https://atlasgo.io/atlas-schema/hcl#secondary-engine). Atlas leaves the schemas and accounts that
+  HeatWave creates, such as `mysql_audit` and `ocirpl`, out of inspection: do not declare or exclude
+  them. Other accounts follow `references/security.md`.
 - MariaDB connects with `maria://` URLs, such as `maria://user:pass@localhost:3306/schema`. This skill
   does not cover other MySQL-compatible engines, such as TiDB, PlanetScale, or SingleStore.
 

@@ -43,13 +43,46 @@ jobs:
   (only in the expected state), or `modified`, with the SQL that reproduces the drift: the change made
   outside the migrations, not its fix. Outputs: `drifted` (`true` or `false`) and `report`, a JSON
   array with one entry per database.
-- Each `report` entry has a `Fingerprint` that stays the same while the drift is unchanged: key alerts
-  on it to send one alert per drift, not one per run. It is not a step output.
+- Each `report` entry has a `Fingerprint`, but a deploy that changes the applied version changes it,
+  even when the drift stays the same. For one alert per drift, key on the entry's `URL` and its
+  `Changes` (`Kind`, `Object`, `Cmds`), sorted, instead.
 - The step takes the same lock as `migrate/apply`, so a deploy in progress is not reported as drift. A
   database with no migration history fails the check, like an unreachable one.
 - Needs the login. Use a read-only database user: the step only reads.
 - `exclude` skips objects that something other than Atlas manages, the same patterns as
   `schema inspect --exclude`.
+
+### `migrate-drift` on GitLab CI
+
+The `migrate-drift` component takes the same inputs. It has no rules, so scope its job to scheduled
+pipelines and create the schedule in Build -> Pipeline schedules:
+
+```yaml
+include:
+  - component: $CI_SERVER_FQDN/arigaio/atlas/migrate-drift@~latest
+    inputs:
+      stage: drift
+      url: $DB_URL                          # a protected variable: schedules run on the default branch
+      dir: atlas://app
+      atlas-cloud-token: $ATLAS_CLOUD_TOKEN
+
+atlas-migrate-drift:                        # the component's job; these keys merge into it
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+```
+
+- There is no job summary: the job log lists each database with its drifted objects and their SQL,
+  and the pipeline's Tests tab has one test case per database (failed on drift, error when the check
+  failed).
+- `DB_URL` is a masked, protected variable with "Expand variable reference" cleared: GitLab rejects a
+  masked value that contains `?` while expansion is on.
+- A local `dir` needs a `services:` dev database, with the service name as the host in `dev-url`.
+- Later jobs that list the drift job in `needs` read `ATLAS_OUTPUT_MIGRATE_DRIFT_REPORT` (the JSON
+  array) and `ATLAS_OUTPUT_MIGRATE_DRIFT_DRIFTED` (`true` or `false`). The drift job fails on drift,
+  so the reading job needs `when: always` in its rules. When the drift job runs on a
+  `parallel: matrix`, give the reading job the same matrix and a matching `needs` entry (GitLab 18.6
+  and later), so each one reads its own environment's report:
+  https://atlasgo.io/integrations/gitlab-ci-components/drift-detection#reading-the-report-in-later-jobs.
 
 ### Drift at Deploy Time
 

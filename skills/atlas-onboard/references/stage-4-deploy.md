@@ -129,6 +129,19 @@ GitHub Actions, added to the stage 3 workflow after the push job:
   environment, whose deployment branches are the default branch only, so pull request jobs never get
   it. On a private repository, environments, environment secrets, and deployment branches need a
   paid GitHub plan.
+- Before opening the deploy PR, check that the environment exists:
+  `gh api repos/{owner}/{repo}/environments --jq '.environments[].name'`. A job that names a missing
+  environment creates it on its first run, with no secrets or protection rules, and the deploy fails.
+  The user creates it before the merge, in Settings > Environments > New environment, or with
+  `gh api -X PUT repos/{owner}/{repo}/environments/staging`; both need admin access. In the
+  environment's settings, the user limits Deployment branches and tags to the default branch. Then the
+  user runs
+  `gh secret set STAGING_DATABASE_URL --env staging` in their own terminal and pastes the URL at its
+  prompt, so the value never passes through the conversation.
+- Recommend these defaults instead of asking: one GitHub environment per database environment, named
+  like the Atlas env (`staging`, `prod`); database URLs as environment secrets, never repository
+  secrets; non-production environments deploy on every merge; production waits for required reviewers
+  and deploys only from the default branch or release tags (stage 5).
 - GitLab CI: the `migrate-apply` component, as its own job with `rules` that limit it to the default
   branch, `env: staging`, the URL from a protected variable, and the runner tags of the application's
   staging deploy.

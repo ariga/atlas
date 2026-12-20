@@ -1,6 +1,6 @@
 ---
 name: atlas-mssql
-description: "SQL Server specifics for Atlas (also Azure SQL and MSSQL): login, Azure SQL sign-in with Microsoft Entra ID (fedauth, no password), dev database and URL scope (mode=schema vs mode=database, the database query parameter), compatibility level and collation, system-generated constraint names, clustered index defaults and datetime2 precision in HCL, GO batches and the delimiter directive, transactions and statements that cannot run in one, identity, computed and temporal columns, alias and table types, changes planned as a drop and an add, what Atlas leaves out (DENY, synonyms, row-level security, sparse columns), database roles, users and grants, schema and migration tests, and custom lint rules. Use with the atlas skill whenever Atlas manages a SQL Server or Azure SQL database."
+description: "SQL Server specifics for Atlas (also Azure SQL and MSSQL): login, Azure SQL sign-in with Microsoft Entra ID (fedauth, no password), dev database and URL scope (mode=schema vs mode=database, the database query parameter), compatibility level and collation, system-generated constraint names, clustered index defaults and datetime2 precision in HCL, GO batches and the delimiter directive, transactions and statements that cannot run in one, identity, computed and temporal columns, alias and table types, changes planned as a drop and an add, what Atlas leaves out (DENY, synonyms, row-level security, sparse columns), database roles, users and grants, schema and migration tests, custom lint rules, and moving a database to PostgreSQL or Aurora DSQL (T-SQL is not translated). Use with the atlas skill whenever Atlas manages a SQL Server or Azure SQL database."
 ---
 
 # Atlas for SQL Server
@@ -103,6 +103,13 @@ Files section to `../atlas/references/<name>`.
     rows. When no analyzer covers a check, write a custom lint rule in the HCL rule language, and do the
     same for a convention the user states, such as an index on every foreign key or `SCHEMABINDING` on
     every view (`references/custom-rules.md`).
+13. Atlas does not translate T-SQL to PL/pgSQL. To move a database to PostgreSQL, keep the `sqlserver`
+    env and add a PostgreSQL env next to it, each with its own schema directory and a dev URL of its own
+    scope. Rewrite one routine at a time in the PostgreSQL schema, and check it before the next: run
+    `atlas schema validate` on the PostgreSQL env, then call the T-SQL routine on SQL Server with a few
+    inputs, and turn its results into a `test "schema"` case that calls the PostgreSQL routine with the
+    same inputs. Fix it until `atlas schema test` passes
+    (https://atlasgo.io/guides/sql-server-to-postgresql#stored-procedures-and-functions).
 
 ## Quick Answers
 
@@ -144,6 +151,8 @@ Files section to `../atlas/references/<name>`.
 | Test output shows `0x...` for numbers or GUIDs | Cast the column to `varchar` in the test query (`references/testing.md`) |
 | `template attribute is supported only for postgres dev-databases` | SQL Server has no template databases: remove `template` (`references/testing.md`) |
 | Lint does not flag a narrower column type | Add a migration test with seeded rows, and a custom rule if it is a convention (Rule 12) |
+| Convert T-SQL procedures and functions to PostgreSQL | Atlas does not translate them: rewrite, validate, and test one routine at a time (Rule 13) |
+| Move a SQL Server schema to Aurora DSQL | DSQL has no procedures, triggers, PL/pgSQL functions, or `CREATE TYPE`, identity columns are `bigint` only, and only the `C` collation exists. It cannot change a column's type or nullability, or a primary key, once the table exists: settle them before the first apply. Validate on an empty `dev` schema in the DSQL cluster, because `docker://dsql` runs PostgreSQL and accepts triggers and PL/pgSQL (https://atlasgo.io/guides/sql-server-to-postgresql#aurora-dsql) |
 
 ## Documentation
 
@@ -152,6 +161,7 @@ Files section to `../atlas/references/<name>`.
 - Security: https://atlasgo.io/guides/mssql/security-declarative,
   https://atlasgo.io/guides/mssql/security-versioned
 - Seed data: https://atlasgo.io/guides/mssql/seed-data
+- Moving to PostgreSQL: https://atlasgo.io/guides/sql-server-to-postgresql
 - Dev database: https://atlasgo.io/concepts/dev-database
 - Lint checks: https://atlasgo.io/lint/analyzers
 - Guides for each database: https://atlasgo.io/databases

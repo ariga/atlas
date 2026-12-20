@@ -42,10 +42,11 @@ jobs:
 ## Credentials and Trust
 
 CI authenticates with an Atlas Cloud bot token, not a person's login. An organization admin creates a
-bot in Atlas Cloud under Settings > Bots (https://atlasgo.io/cloud/bots); its token is shown once. A
-user without an account starts a free trial with `atlas login`, then creates the bot. The user stores
-the token as a repository secret, `ATLAS_CLOUD_TOKEN`, which every job uses; it never passes through
-the conversation.
+bot in Atlas Cloud under Settings > Bots (https://atlasgo.io/cloud/bots); its token is shown once.
+The bot keeps Access at Full access, the default: jobs that push, deploy, or report runs need it
+(https://atlasgo.io/cloud/bots#access-levels). A user without an account starts a free trial with
+`atlas login`, then creates the bot. The user stores the token as a repository secret,
+`ATLAS_CLOUD_TOKEN`, which every job uses; it never passes through the conversation.
 
 A job that a branch of the repository triggers (`push`, `pull_request`) runs that branch's workflow
 file and `atlas.hcl`, and `atlas.hcl` can run programs (`data "external"`, external schema loaders).
@@ -64,6 +65,15 @@ get none. Keep the database URLs out of those jobs:
   that names the environment, so put them on the environments that deploy, and give scheduled jobs an
   environment without reviewers. On a private repository, environments, environment secrets, and
   deployment branches need a paid GitHub plan, and required reviewers need GitHub Enterprise.
+- Recommend these defaults instead of asking: one GitHub environment per database environment, named
+  like the Atlas env; non-production environments deploy on every merge; production has required
+  reviewers and deploys only from the default branch or release tags. Before adding a job that names
+  an environment, check that it exists:
+  `gh api repos/{owner}/{repo}/environments --jq '.environments[].name'`. A missing one is created on
+  the first run with no secrets or rules, and the job fails. The user creates it in Settings >
+  Environments > New environment, or with `gh api -X PUT repos/{owner}/{repo}/environments/<name>`;
+  both need admin access. Then the user stores each URL with `gh secret set <NAME> --env <name>` in
+  their own terminal.
 - Never run Atlas on `pull_request_target` or `workflow_run` with the pull request's code checked out:
   those events hand the repository's secrets to code from forks.
 - With protected flows on a registry repo, only members and bots with the Writer role can push to it
@@ -114,6 +124,29 @@ atlas {
   Without it the step logs `GITHUB_TOKEN is not set, the action may not have all the permissions`.
 - A failed comment is logged (`failed to comment on the pull request: ...`) and does not change the
   step's result: lint still fails on lint errors and passes without them.
+- A custom registry on GHCR (`repo { url }`): set `ATLAS_REGISTRY_URL` in the job's `env` to
+  `oci://x-access-token:${{ github.token }}@ghcr.io/<owner>/<name>`, with the path in lowercase. GHCR
+  ignores the username, and `${{ github.actor }}` breaks the URL for bot actors such as
+  `renovate[bot]`. Jobs that plan, approve, or push, and deploys with `lint-review`, need
+  `packages: write`; other deploys need `packages: read`.
+  GHCR rejects fine-grained personal access tokens with
+  `403 DENIED: The token provided does not match expected scopes`. From a laptop, use a classic token
+  with `read:packages`, and `write:packages` to approve.
+- A custom registry on Amazon ECR (`repo { url }`, from Atlas v1.4.2; script repos from v1.4.3): set
+  `ATLAS_REGISTRY_URL` to `ecr://<account>.dkr.ecr.<region>.amazonaws.com/<repository>`, a private
+  repository that already exists. The URL takes no credentials: each job that uses the registry needs
+  `id-token: write` and an `aws-actions/configure-aws-credentials` step with `role-to-assume` and
+  `aws-region` before the Atlas steps. Atlas reads the region from the environment, not the URL, and it must be the registry's
+  region. The IAM role's trust policy needs one `sub` entry per kind of job: `pull_request`,
+  `ref:refs/heads/<branch>`, and `environment:<name>` for a job that sets `environment`. Repositories
+  created after July 15, 2026, renamed or transferred since, or opted in, use immutable subject claims:
+  the prefix is `repo:<org>@<org-id>/<repo>@<repo-id>:`, not `repo:<org>/<repo>:`. Keep the ECR
+  repository's tags mutable, and never let a lifecycle policy expire tagged images. For a registry in
+  another AWS account, add `?role_arn=<role ARN>` to the URL. Pull requests from forks get no OIDC token,
+  so their plan job can't sign in. Setup: https://atlasgo.io/integrations/github-actions/amazon-ecr.
+  For a script repo, the trust policy covers only the default branch that pushes and the environment
+  that runs scripts, never `pull_request`: a pull request job that can assume the role can replace the
+  scripts production runs (https://atlasgo.io/scripts/outside-atlas-cloud).
 - Comments, file annotations, and suggestions appear only on `pull_request` events. On `push`,
   `workflow_dispatch`, and `pull_request_target`, the steps run without a pull request: no comment, and
   `schema/plan` names its plan after the commit instead of the PR.

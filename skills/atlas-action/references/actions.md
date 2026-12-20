@@ -104,6 +104,7 @@ GitHub `ariga/atlas-action/migrate/autorebase@v1` · GitLab `migrate-autorebase`
 | `dir` |  |  | The URL of the migration directory to rebase on. By default: `file://migrations`. |
 | `force-rebase` |  | `false` | When true, skip the merge step and rebase whenever there are dev-only migrations (e.g. out-of-order workflow after merging base and running apply with exec-order non-linear). |
 | `remote` |  |  | The remote to fetch from. Defaults to `origin`. |
+| `stack` |  | `false` | v1.19.0 or later. When true, restack GitHub stacked pull requests whose migrations conflict: rebase each pull request onto the one below it, from the bottom of the stack up, place only the migration files each pull request adds on top of the ones below it, and push all the branches of the stack at once. A pull request that is not stacked, and targets the base branch, is rebased as without this input. GitHub Actions only, and cannot be used with `base-sha` or `force-rebase`. |
 
 Common inputs: `working-directory`.
 
@@ -324,6 +325,8 @@ Common inputs: `working-directory`, `config`, `env`, `vars`, `dev-url`.
 | Output | Description |
 |--------|-------------|
 | `error` | The error message if the action fails. |
+| `plan` | With `lint-review`, the plan that the action applies or waits for, e.g. `atlas://<schema>/plans/<name>`. v1.18.3 and later. |
+| `plan-status` | With `lint-review`, the last known status of the `plan` output. For example, `PENDING` or `APPROVED`. v1.18.3 and later. |
 
 ## `schema/lint`
 
@@ -364,7 +367,7 @@ Common inputs: `working-directory`, `config`, `env`, `vars`, `dev-url`.
 
 | Output | Description |
 |--------|-------------|
-| `link` | Link to the schema plan on Atlas. |
+| `link` | Link to the schema plan on Atlas Cloud. Empty if the plan is not in Atlas Cloud. |
 | `plan` | The plan to be applied or generated. (e.g. `atlas://<schema>/plans/<id>`) |
 | `status` | The status of the plan. For example, `PENDING` or `APPROVED`. |
 
@@ -381,7 +384,7 @@ GitHub `ariga/atlas-action/schema/plan/approve@v1` · GitLab `schema-plan-approv
 | `exclude` |  |  | List of glob patterns used to select which resources to filter in inspection. |
 | `from` |  |  | URL(s) of the current schema state. If not provided, Atlas uses the [`url`](https://atlasgo.io/hcl/config#env.url) from the config file. If that is also not set, Atlas defaults to the last known state in the Atlas Registry (use [`schema.repo`](https://atlasgo.io/hcl/config#env.schema.repo) from the config file). |
 | `include` |  |  | List of glob patterns used to select which resources to keep in inspection. |
-| `plan` |  |  | The URL of the plan to be approved. For example, `atlas://<schema>/plans/<id>`. If not provided, Atlas will search the registry for a plan corresponding to the given schema transition and approve it (typically, this plan is created during the PR stage). If multiple plans are found, an error will be thrown. |
+| `plan` |  |  | The URL of the plan to approve, for example `atlas://<schema>/plans/<name>`. If not set, the action searches the registry for the pending plan of the schema transition and approves it, typically the plan that `schema/plan` created in the pull request. From v1.18.3, it skips the plans named `commit-<commit>-<random>`, which `schema/apply` creates for a deployment outside a pull request. If several plans are found, the action fails. |
 | `schema` |  |  | List of database schema(s). For example: `public`. |
 | `schema-name` |  |  | The name (slug) of the schema repository in Atlas Registry. |
 | `to` |  |  | URL(s) of the desired schema state. |
@@ -390,7 +393,7 @@ Common inputs: `working-directory`, `config`, `env`, `vars`, `dev-url`.
 
 | Output | Description |
 |--------|-------------|
-| `link` | Link to the schema plan on Atlas. |
+| `link` | Link to the schema plan on Atlas Cloud. Empty if the plan is not in Atlas Cloud. |
 | `plan` | The plan to be applied or generated. (e.g. `atlas://<schema>/plans/<id>`) |
 | `status` | The status of the plan. (e.g., `PENDING`, `APPROVED`) |
 

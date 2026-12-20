@@ -25,6 +25,10 @@ dev database and fails when a case fails. Writing the cases (`test "schema"`, `t
 - The result is in the job log only: no pull request comment, no outputs. A failed case fails the step
   with `` `atlas <command> test` completed with errors `` and the case's output.
 - Testing needs the login, and a dev database like lint's (`references/setup.md`).
+- With datasets (in preview), pull request jobs run only the cases that need no production data, such
+  as `run: synthetic`. Cases that load a snapshot export run before deploy, in a job on the default
+  branch whose environment holds the export credentials (`atlas/references/testing.md`, Test Data and
+  Profiling).
 - On PostgreSQL, `template = true` on the dev database's `docker` block runs each test group on a
   fresh copy of the desired schema, which keeps a large suite fast
   (https://atlasgo.io/guides/postgres/schema-test-template-databases).

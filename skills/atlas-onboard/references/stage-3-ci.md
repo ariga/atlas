@@ -34,9 +34,10 @@ All the CI guides are listed at https://atlasgo.io/guides.
 
 CI authenticates with a bot token. Only an organization admin can create one, and only in the Atlas
 Cloud UI: ☰ > Settings > Bots > Create Bot. Create it in the organization the `atlas` block of
-`atlas.hcl` pins; a token from another organization fails every command that reads the file. The token
-is shown once. Ask the user to create it and store it as a CI secret themselves; it never passes
-through the conversation.
+`atlas.hcl` pins; a token from another organization fails every command that reads the file. Leave
+Access at Full access, the default: CI pushes, deploys, and reports runs, which need it
+(https://atlasgo.io/cloud/bots#access-levels). The token is shown once. Ask the user to
+create it and store it as a CI secret themselves; it never passes through the conversation.
 
 | CI | Where | Name |
 |----|-------|------|

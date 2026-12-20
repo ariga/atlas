@@ -253,6 +253,11 @@ env "prod" {
 }
 ```
 
+Each target also has `current_tag`: the tag its last `atlas schema apply --env` read, from an
+`atlas://<repo>?tag=<tag>` URL or a `remote_schema` data source with `tag`. It is empty when that
+deploy read no tag (a later deploy without a tag clears it) or ran an earlier Atlas version.
+`atlas cloud database list` does not show it.
+
 ## Cloud vs Local Commands
 
 | Concern | Atlas Cloud (`atlas cloud ...`) | Local (`atlas migrate/schema ...`) |
